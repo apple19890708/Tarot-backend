@@ -85,7 +85,9 @@ async function main() {
   const args = process.argv.slice(2)
   const showList = args.includes('--list')
   const only = args.find((arg) => !arg.startsWith('--')) || null
-  const domains = only ? [only] : Object.keys(QUESTION_DOMAINS)
+  // 只掃有牌對辭典的領域（stock 等後來加的領域沒有 scripts/pairs/<領域>.js）
+  const hasPairs = (domain) => require('fs').existsSync(path.join(__dirname, 'pairs', `${domain}.js`))
+  const domains = only ? [only] : Object.keys(QUESTION_DOMAINS).filter(hasPairs)
 
   const mongoose = require('mongoose')
   await mongoose.connect(process.env.MONGO_URI, { dbName: process.env.MONGO_DB_NAME || 'tarot-divination' })

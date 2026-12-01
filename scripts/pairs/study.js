@@ -4,6 +4,8 @@ const stages = [
   'major', 'swords', 'cups', 'wands', 'pentacles',
   // 跨花色小牌：依「來源牌的花色」分四檔，各 14 × 42 = 588 組
   'cross-wands', 'cross-cups', 'cross-swords', 'cross-pentacles',
+  // 同花色小牌：14 × 13 = 182 組／花色（v11 起由產生器統一）
+  'same-wands', 'same-cups', 'same-swords', 'same-pentacles',
 ]
   .map((name) => {
     try {

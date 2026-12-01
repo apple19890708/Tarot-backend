@@ -1,6 +1,7 @@
 // 量測牌對辭典的句型重複程度（唯讀，不寫資料庫，不呼叫 AI）。
 //
-// 用法：node scripts/auditPairStyle.js
+// 用法：node scripts/auditPairStyle.js                 讀資料庫（已入庫的內容）
+//       node scripts/auditPairStyle.js --files [--minor] 讀 scripts/pairs/ 原始檔（入庫前驗收，不連資料庫）
 //
 // 「造樣造句」要能量化才知道改了有沒有用。這裡看兩件事：
 //   1. 句型骨架：整本辭典實際上只用了幾種句子形狀
@@ -15,16 +16,40 @@ function frameOf(text) {
   return '其他'
 }
 
+// --files：直接讀 scripts/pairs/<領域>.js（入庫前的原始檔，不連資料庫）；可再加 --minor 只看小牌 × 小牌
+function fromFiles(minorOnly) {
+  const MAJORS = new Set(['愚人', '魔術師', '女祭司', '女皇', '皇帝', '教皇', '戀人', '戰車', '力量', '隱士', '命運之輪',
+    '正義', '吊人', '死神', '節制', '惡魔', '塔', '星星', '月亮', '太陽', '審判', '世界'])
+  const byDomain = {}
+  for (const domain of ['love', 'money', 'social', 'study', 'work']) {
+    const { COMBOS } = require(`./pairs/${domain}.js`)
+    byDomain[domain] = COMBOS
+      .filter(([from, to]) => !minorOnly || (!MAJORS.has(from) && !MAJORS.has(to)))
+      .flatMap(([, , texts]) => texts.map((text) => ({ text })))
+  }
+  return byDomain
+}
+
 async function main() {
-  const mongoose = require('mongoose')
-  await mongoose.connect(process.env.MONGO_URI, { dbName: process.env.MONGO_DB_NAME || 'tarot-divination' })
-  const CardPair = require('../src/models/CardPair')
+  const offline = process.argv.includes('--files')
+  let byDomain
+  let mongoose
+  if (offline) {
+    byDomain = fromFiles(process.argv.includes('--minor'))
+    console.log('來源：scripts/pairs/ 原始檔')
+  } else {
+    mongoose = require('mongoose')
+    await mongoose.connect(process.env.MONGO_URI, { dbName: process.env.MONGO_DB_NAME || 'tarot-divination' })
+    const CardPair = require('../src/models/CardPair')
+    byDomain = {}
+    for (const domain of await CardPair.distinct('domain')) {
+      byDomain[domain] = await CardPair.find({ domain }).select('text').lean()
+    }
+    console.log('總筆數', await CardPair.countDocuments())
+  }
 
-  const domains = await CardPair.distinct('domain')
-  console.log('總筆數', await CardPair.countDocuments())
-
-  for (const domain of domains.sort()) {
-    const rows = await CardPair.find({ domain }).select('text').lean()
+  for (const domain of Object.keys(byDomain).sort()) {
+    const rows = byDomain[domain]
     const frames = {}
     const heads = {}
     rows.forEach((row) => {
@@ -50,7 +75,7 @@ async function main() {
     )
   }
 
-  await mongoose.disconnect()
+  if (mongoose) await mongoose.disconnect()
 }
 
 main().catch((error) => {
