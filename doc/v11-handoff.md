@@ -220,12 +220,11 @@ swords、wands、cups 全檔與 pentacles 的大→小，在 money 入庫（2026
   `build.js` 改成四句共用「已用子句」集合，同組子句重複 5264 組 → 0 組；稽核 `node scripts/auditPairClauses.js`（`--all` 連大牌一起算，`-v` 列明細），
   標準在 `test/pairsGenerator.test.js`。詳見計畫書 §16 最後一節。
 - **love / wands：全檔完成（2026-12-01）**，見計畫書 §15.11。大→小平均 59.4 字、小→大平均 60.6 字，七項稽核全綠。
-- **love / pentacles 進行中**：`scripts/pairtools/lovePentaclesHeads.js` 已寫好（PENT／PENT2 兩套，`PENT_GOOD` 只有錢幣五是正壞逆好）。大→小 22 / 22 完成（2026-12-01，各段平均 58～64 字）；小→大從錢幣王牌開始。原本的規劃：先寫 `scripts/pairtools/lovePentaclesHeads.js`：仿 `loveWandsHeads.js`，
-  錢幣兩套說法（大→小開頭一套、小→大第二子句一套，14 張 × 正逆各 8 種，兩套逐句比過不能互抄），大牌沿用 `MAJ`／`MAJ2`／`ALT2`，
-  `ALT_OF` 把錢幣皇后、國王指到 `ALT2`。錢幣的好壞要先定（錢幣五正位壞、逆位好；其他照語意）。
-  每段流程：`node scripts/pairtools/<工具> <牌>` 印開頭 → `mirrorCtx.js` 並排看鏡像 → 手寫 tails.json →
-  `sh scripts/pairtools/seg.sh <工具> <tails.json> love pentacles <牌>`（寫入＋五項檢查）→ `fixtails.py` 修 → 再跑 seg.sh → commit。
-  **越寫越短會一直發生**：後半要寫滿兩個子句（機制＋著力點），每段看一次平均。
+- **love / pentacles：全檔完成（2026-12-01）**，見計畫書 §15.12。**love 領域大×小 144 段全部完成**（四個花色 9856 句），
+  love 全領域稽核：整句重複 0、開頭重複 0 / 78、同組子句重複 0、`auditPolarity` 0。尚未入庫。
+- **下一個：work 領域**（144 段）。照 §14.6 的順序：先在計畫書寫 work 的規範章節（不預設職位與產業、著力點招式庫、四個花色在工作裡的意思），
+  再仿 `loveWandsHeads.js` 寫 `workSwordsHeads.js` 等組句工具（大牌在 work 要另寫一套 `MAJ`／`MAJ2`，不能沿用 love 的說法）。
+  **寫小→大最容易犯的錯：後半句重述開頭**（§15.12 第一點），每段寫完都要列最短的句子逐句看。
 
 ## 寫完之後（全部 720 段到齊才做）
 
