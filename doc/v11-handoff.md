@@ -216,13 +216,16 @@ swords、wands、cups 全檔與 pentacles 的大→小，在 money 入庫（2026
   做法與驗收數字在計畫書 §16，標準固定在 `test/pairsGenerator.test.js`。
   **注意**：花色檔（`<領域>/<花色>.js`）現在只剩大×小 616 組；`checkMirror` 不會再列出同花色的舊文字。
 - **love / cups：全檔完成（2026-12-01）**，小→大聖杯八～國王 7 段補完（§15.10 最後一節）。
-- **love / wands 進行中**：組句工具 `scripts/pairtools/loveWandsHeads.js`（WAND／WAND2 兩套權杖說法；大牌沿用 cups 的 MAJ／MAJ2／ALT2）。
-  大→小 22 / 22 完成。小→大已完成：權杖王牌、二、三（3 / 14），最後兩段（權杖皇后、國王）會自動改用 ALT2 開頭。
-  每段流程：`node scripts/pairtools/loveWandsHeads.js <牌>` 印開頭 → 手寫 tails.json →
-  `sh scripts/pairtools/seg.sh loveWandsHeads.js <tails.json> love wands <牌>`（寫入＋四項檢查）→
-  `python scripts/pairtools/fixtails.py <tails.json> '[["舊","新"]]'` 修句尾重講 → 再跑 seg.sh。
-  小→大寫之前先 `node scripts/pairtools/mirrorCtx.js loveWandsHeads.js <權杖> love wands` 並排看鏡像。
-  **越寫越短又出現**：戰車段 53.7 字（前面 57～62），後半段要刻意寫滿兩個子句。
+- **小×小補修（2026-12-01，前端回報）**：同一組四句會重用同一個子句（著力點、機制句、狀態子句）。
+  `build.js` 改成四句共用「已用子句」集合，同組子句重複 5264 組 → 0 組；稽核 `node scripts/auditPairClauses.js`（`--all` 連大牌一起算，`-v` 列明細），
+  標準在 `test/pairsGenerator.test.js`。詳見計畫書 §16 最後一節。
+- **love / wands：全檔完成（2026-12-01）**，見計畫書 §15.11。大→小平均 59.4 字、小→大平均 60.6 字，七項稽核全綠。
+- **下一個：love / pentacles**（36 段）。要先寫 `scripts/pairtools/lovePentaclesHeads.js`：仿 `loveWandsHeads.js`，
+  錢幣兩套說法（大→小開頭一套、小→大第二子句一套，14 張 × 正逆各 8 種，兩套逐句比過不能互抄），大牌沿用 `MAJ`／`MAJ2`／`ALT2`，
+  `ALT_OF` 把錢幣皇后、國王指到 `ALT2`。錢幣的好壞要先定（錢幣五正位壞、逆位好；其他照語意）。
+  每段流程：`node scripts/pairtools/<工具> <牌>` 印開頭 → `mirrorCtx.js` 並排看鏡像 → 手寫 tails.json →
+  `sh scripts/pairtools/seg.sh <工具> <tails.json> love pentacles <牌>`（寫入＋五項檢查）→ `fixtails.py` 修 → 再跑 seg.sh → commit。
+  **越寫越短會一直發生**：後半要寫滿兩個子句（機制＋著力點），每段看一次平均。
 
 ## 寫完之後（全部 720 段到齊才做）
 
