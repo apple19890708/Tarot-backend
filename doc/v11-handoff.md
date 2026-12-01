@@ -216,7 +216,13 @@ swords、wands、cups 全檔與 pentacles 的大→小，在 money 入庫（2026
   做法與驗收數字在計畫書 §16，標準固定在 `test/pairsGenerator.test.js`。
   **注意**：花色檔（`<領域>/<花色>.js`）現在只剩大×小 616 組；`checkMirror` 不會再列出同花色的舊文字。
 - **love / cups：全檔完成（2026-12-01）**，小→大聖杯八～國王 7 段補完（§15.10 最後一節）。
-- 大×小接手點：**love / wands**（36 段，舊標準），接著 love / pentacles。
+- **love / wands 進行中**：組句工具 `scripts/pairtools/loveWandsHeads.js`（WAND／WAND2 兩套權杖說法；大牌沿用 cups 的 MAJ／MAJ2／ALT2）。
+  大→小已完成：愚人、魔術師、女祭司、女皇、皇帝、教皇、戀人、戰車（8 / 22）。小→大 0 / 14。
+  每段流程：`node scripts/pairtools/loveWandsHeads.js <牌>` 印開頭 → 手寫 tails.json →
+  `sh scripts/pairtools/seg.sh loveWandsHeads.js <tails.json> love wands <牌>`（寫入＋四項檢查）→
+  `python scripts/pairtools/fixtails.py <tails.json> '[["舊","新"]]'` 修句尾重講 → 再跑 seg.sh。
+  小→大寫之前先 `node scripts/pairtools/mirrorCtx.js loveWandsHeads.js <權杖> love wands` 並排看鏡像。
+  **越寫越短又出現**：戰車段 53.7 字（前面 57～62），後半段要刻意寫滿兩個子句。
 
 ## 寫完之後（全部 720 段到齊才做）
 
