@@ -225,7 +225,7 @@ function headsSmall(cup) {
     })]
   })
 }
-module.exports = { CUP, CUPS, CUP2, MAJ2, heads, headsSmall }
+module.exports = { CUP, CUPS, CUP2, MAJ2, ALT2, CONN, MAJ_GOOD, heads, headsSmall }
 if (require.main === module) {
   const args = process.argv.slice(2)
   if (args[0] === '--build') {
