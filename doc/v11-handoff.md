@@ -220,7 +220,7 @@ swords、wands、cups 全檔與 pentacles 的大→小，在 money 入庫（2026
   `build.js` 改成四句共用「已用子句」集合，同組子句重複 5264 組 → 0 組；稽核 `node scripts/auditPairClauses.js`（`--all` 連大牌一起算，`-v` 列明細），
   標準在 `test/pairsGenerator.test.js`。詳見計畫書 §16 最後一節。
 - **love / wands：全檔完成（2026-12-01）**，見計畫書 §15.11。大→小平均 59.4 字、小→大平均 60.6 字，七項稽核全綠。
-- **下一個：love / pentacles**（36 段）。要先寫 `scripts/pairtools/lovePentaclesHeads.js`：仿 `loveWandsHeads.js`，
+- **love / pentacles 進行中**：`scripts/pairtools/lovePentaclesHeads.js` 已寫好（PENT／PENT2 兩套，`PENT_GOOD` 只有錢幣五是正壞逆好）。大→小 22 / 22 完成（2026-12-01，各段平均 58～64 字）；小→大從錢幣王牌開始。原本的規劃：先寫 `scripts/pairtools/lovePentaclesHeads.js`：仿 `loveWandsHeads.js`，
   錢幣兩套說法（大→小開頭一套、小→大第二子句一套，14 張 × 正逆各 8 種，兩套逐句比過不能互抄），大牌沿用 `MAJ`／`MAJ2`／`ALT2`，
   `ALT_OF` 把錢幣皇后、國王指到 `ALT2`。錢幣的好壞要先定（錢幣五正位壞、逆位好；其他照語意）。
   每段流程：`node scripts/pairtools/<工具> <牌>` 印開頭 → `mirrorCtx.js` 並排看鏡像 → 手寫 tails.json →
