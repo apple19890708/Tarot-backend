@@ -217,7 +217,7 @@ swords、wands、cups 全檔與 pentacles 的大→小，在 money 入庫（2026
   **注意**：花色檔（`<領域>/<花色>.js`）現在只剩大×小 616 組；`checkMirror` 不會再列出同花色的舊文字。
 - **love / cups：全檔完成（2026-12-01）**，小→大聖杯八～國王 7 段補完（§15.10 最後一節）。
 - **love / wands 進行中**：組句工具 `scripts/pairtools/loveWandsHeads.js`（WAND／WAND2 兩套權杖說法；大牌沿用 cups 的 MAJ／MAJ2／ALT2）。
-  大→小已完成：愚人、魔術師、女祭司、女皇、皇帝、教皇、戀人、戰車（8 / 22）。小→大 0 / 14。
+  大→小 22 / 22 完成。小→大已完成：權杖王牌、二、三（3 / 14），最後兩段（權杖皇后、國王）會自動改用 ALT2 開頭。
   每段流程：`node scripts/pairtools/loveWandsHeads.js <牌>` 印開頭 → 手寫 tails.json →
   `sh scripts/pairtools/seg.sh loveWandsHeads.js <tails.json> love wands <牌>`（寫入＋四項檢查）→
   `python scripts/pairtools/fixtails.py <tails.json> '[["舊","新"]]'` 修句尾重講 → 再跑 seg.sh。
