@@ -37,6 +37,17 @@ test('小×小：42 字以上、整句不重複、沒有「既…也…」、單
   }
 })
 
+test('小×小：同一組四句之內，著力點、機制句、狀態子句都不重複（用「，；。：」切開比對）', () => {
+  const { rowClauseRepeats } = require('../scripts/pairs/_phrases/clauses')
+  for (const domain of DOMAINS) {
+    const { COMBOS } = require(`../scripts/pairs/${domain}.js`)
+    const hits = COMBOS.filter(isMinorPair)
+      .map(([from, to, texts]) => [from, to, rowClauseRepeats(texts)])
+      .filter(([, , repeats]) => repeats.length)
+    assert.deepEqual(hits.slice(0, 5), [], `${domain} 有 ${hits.length} 組同組子句重複`)
+  }
+})
+
 test('同一組牌每次產生同一句（可重現），極性看語意：負面牌逆位是好事', () => {
   const { buildSame } = require('../scripts/pairs/_phrases/build')
   const table = require('../scripts/pairs/_phrases/love')

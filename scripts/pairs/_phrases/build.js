@@ -16,6 +16,8 @@
 //   uDo／rDo 這張牌在正位／逆位時的著力點（祈使子句，帶數量、期限或形式；不預設身分或關係階段）
 //   THEMES   這個領域裡四個花色各代表什麼（填進機制句的 {F}／{T}）
 
+const { clausesOf } = require('./clauses')
+
 const SUITS = ['wands', 'cups', 'swords', 'pentacles']
 const SUIT_CARDS = { wands: '權杖', cups: '聖杯', swords: '寶劍', pentacles: '錢幣' }
 const RANKS = ['王牌', '二', '三', '四', '五', '六', '七', '八', '九', '十', '侍者', '騎士', '皇后', '國王']
@@ -36,6 +38,20 @@ function hash(text) {
 }
 
 const pick = (list, n) => list[n % list.length]
+
+// 同一組四句不得重用子句（v11 §16）：從雜湊選到的那一個往後找第一個「切開後的子句都還沒用過」的變體；
+// 全部用過才退回原本那一個（稽核會報出來，代表該補變體）
+function pickFresh(list, n, used) {
+  for (let k = 0; k < list.length; k += 1) {
+    const candidate = list[(n + k) % list.length]
+    if (!clausesOf(candidate).some((clause) => used.has(clause))) return candidate
+  }
+  return pick(list, n)
+}
+
+function markUsed(text, used) {
+  clausesOf(text).forEach((clause) => used.add(clause))
+}
 
 // 兩張牌的關係：同花色／相合（火風、水土）／相剋（火水、風土）／無關（火土、水風）；不同花色且數字往上接一號＝因果
 function relationOf(fromSuit, fromRank, toSuit, toRank) {
@@ -88,16 +104,19 @@ const MECHANISM = {
       '前一步走得好，下一步卻沒接穩',
       '{F}做到了，進到{T}這一關才卡',
       '{F}那一步沒問題，{T}是下一個要補的功課',
+      '{F}給了起步的力氣，接到{T}時卻斷了線',
     ],
     bg: [
       '前一步沒走穩，下一步反而接住了',
       '{F}那一關沒過好，{T}給了第二次機會',
       '{F}的缺口留在前面，{T}已經往前走了',
+      '{F}這一步跌了一下，{T}把路接了回來',
     ],
     bb: [
       '前一步沒做完就跳下一步，兩關一起卡',
       '{F}的功課沒交，{T}自然接不上',
       '{F}沒走穩就急著談{T}，順序亂了',
+      '{F}還沒收好就往{T}跨，兩頭都懸著',
     ],
   },
   ally: {
@@ -222,7 +241,7 @@ const FRAMES = [
   (p) => `${p.B}，前一張${p.from}講的是${p.A}。${p.M}；${p.D}。`,
 ]
 
-function sentence(table, fromName, fromSuit, fromRank, toName, toSuit, toRank, slot) {
+function sentence(table, fromName, fromSuit, fromRank, toName, toSuit, toRank, slot, used, usedFrames) {
   const fromEntry = table.CARDS[fromName]
   const toEntry = table.CARDS[toName]
   const fromUp = slot < 2
@@ -236,14 +255,19 @@ function sentence(table, fromName, fromSuit, fromRank, toName, toSuit, toRank, s
   const hs = hash(`${fromName}>${toName}#${slot}`)
   const F = pick(table.THEMES[fromSuit], h)
   const T = pick(table.THEMES[toSuit], h >>> 3)
-  const M = pick(MECHANISM[relation][key], hs >>> 2).replaceAll('{F}', F).replaceAll('{T}', T)
+  const mechanisms = MECHANISM[relation][key].map((m) => m.replaceAll('{F}', F).replaceAll('{T}', T))
+  const M = pickFresh(mechanisms, hs >>> 2, used)
+  markUsed(M, used)
 
   // 著力點落在「出問題的那一張」；兩張都好時落在後一張（接下來要怎麼用這股順勢）
   const leverSide = !b.good ? b : !a.good ? a : hs % 3 === 0 ? a : b
-  const D = pick(leverSide.levers, hs >>> 5)
+  const D = pickFresh(leverSide.levers, hs >>> 5, used)
+  markUsed(D, used)
 
-  const A = pick(a.clauses, hs >>> 7)
-  const B = pick(b.clauses, hs >>> 9)
+  const A = pickFresh(a.clauses, hs >>> 7, used)
+  markUsed(A, used)
+  const B = pickFresh(b.clauses, hs >>> 9, used)
+  markUsed(B, used)
   const parts = {
     from: fromName,
     to: toName,
@@ -255,14 +279,23 @@ function sentence(table, fromName, fromSuit, fromRank, toName, toSuit, toRank, s
     M,
     D,
   }
-  // 短子句碰上短著力點時會不到 42 字（v11 §15.7 的下限）：依序換下一種骨架，直到夠長
+  // 短子句碰上短著力點時會不到 42 字（v11 §15.7 的下限）：依序換下一種骨架，直到夠長。
+  // 同一組四句的骨架也不重複（帶牌名的骨架重複時，「X之後抽到Y」這類子句會撞在一起）
   const start = (h + slot * 3) % FRAMES.length
-  let text = ''
-  for (let k = 0; k < FRAMES.length; k += 1) {
-    text = FRAMES[(start + k) % FRAMES.length](parts)
-    if ([...text].length >= MIN_LENGTH) break
+  let fallback = ''
+  for (const allowReuse of [false, true]) {
+    for (let k = 0; k < FRAMES.length; k += 1) {
+      const index = (start + k) % FRAMES.length
+      if (!allowReuse && usedFrames.has(index)) continue
+      const text = FRAMES[index](parts)
+      fallback = fallback || text
+      if ([...text].length >= MIN_LENGTH) {
+        usedFrames.add(index)
+        return text
+      }
+    }
   }
-  return text
+  return fallback
 }
 
 const MIN_LENGTH = 42
@@ -273,7 +306,9 @@ function row(table, fromSuit, i, toSuit, j) {
   for (const name of [fromName, toName]) {
     if (!table.CARDS[name]) throw new Error(`短語表缺少 ${name}`)
   }
-  return [fromName, toName, [0, 1, 2, 3].map((slot) => sentence(table, fromName, fromSuit, i, toName, toSuit, j, slot))]
+  const used = new Set()
+  const usedFrames = new Set()
+  return [fromName, toName, [0, 1, 2, 3].map((slot) => sentence(table, fromName, fromSuit, i, toName, toSuit, j, slot, used, usedFrames))]
 }
 
 // 「from 花色 → 其他三個花色」的 14 × 42 = 588 組
