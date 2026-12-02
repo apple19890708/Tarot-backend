@@ -99,7 +99,7 @@ money/swords、wands 的**同花色小×小（各 182 組、728 句）**也還�
 |---|---|---|
 | money | 144 / 144 | swords、wands、cups、pentacles 四檔的大×小全部完成 |
 | love | 22 / 144 | swords 大→小 22 段完成（2026-10-30）；其餘 122 段是舊標準，要重做 |
-| work | 0 / 144 | 同上 |
+| work | 36 / 144 | wands 完成（2026-12-02）；cups、swords、pentacles 是舊標準 |
 | social | 0 / 144 | 還是 AI 生成的原文 |
 | study | 0 / 144 | 同上 |
 
@@ -225,6 +225,13 @@ swords、wands、cups 全檔與 pentacles 的大→小，在 money 入庫（2026
 - **下一個：work 領域**（144 段）。照 §14.6 的順序：先在計畫書寫 work 的規範章節（不預設職位與產業、著力點招式庫、四個花色在工作裡的意思），
   再仿 `loveWandsHeads.js` 寫 `workSwordsHeads.js` 等組句工具（大牌在 work 要另寫一套 `MAJ`／`MAJ2`，不能沿用 love 的說法）。
   **寫小→大最容易犯的錯：後半句重述開頭**（§15.12 第一點），每段寫完都要列最短的句子逐句看。
+- **work 規範章節與組句工具：完成（2026-12-01）**，計畫書 §17.1～§17.4；`workMajors.js`、`workHeads.js`、`workSuits/wands.js`。
+- **work / wands：全檔完成（2026-12-02）**，見計畫書 §17.5。2464 句平均 60.6 字，全部稽核綠燈，尚未入庫。
+  收尾時回頭改了 365 句「後半句把兩張牌再講一次」與 23 句跨段重複，新工具 `checkRestate.js` 已接進 `seg.sh`。
+- **下一個：work / cups**。先寫 `scripts/pairtools/workSuits/cups.js`（`A`、`B`、`GOOD`，聖杯在工作裡的意思見 §17.2），
+  跑 `workOverlap.js cups` 到 0，再照 wands 的流程一段一段寫：`workHeads.js <來源牌>` 印開頭 → 看有沒有自己撞字 →
+  寫 tails.json → `seg.sh workHeads.js <tails> work cups <來源牌>`（`--- restate` 要 0 或只剩通則型誤報）→ commit。
+  整檔寫完跑 `checkColumn.js work cups`、`checkRestate.js work cups`（跨列重複要 0）、`auditPolarity.js`、`npm test`。
 
 ## 寫完之後（全部 720 段到齊才做）
 
