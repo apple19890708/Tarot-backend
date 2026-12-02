@@ -99,7 +99,7 @@ money/swords、wands 的**同花色小×小（各 182 組、728 句）**也還�
 |---|---|---|
 | money | 144 / 144 | swords、wands、cups、pentacles 四檔的大×小全部完成 |
 | love | 22 / 144 | swords 大→小 22 段完成（2026-10-30）；其餘 122 段是舊標準，要重做 |
-| work | 108 / 144 | wands、cups、swords 完成（2026-12-02）；pentacles 是舊標準 |
+| work | 144 / 144 | 四個花色全部完成（2026-12-02） |
 | social | 0 / 144 | 還是 AI 生成的原文 |
 | study | 0 / 144 | 同上 |
 
@@ -230,11 +230,15 @@ swords、wands、cups 全檔與 pentacles 的大→小，在 money 入庫（2026
   收尾時回頭改了 365 句「後半句把兩張牌再講一次」與 23 句跨段重複，新工具 `checkRestate.js` 已接進 `seg.sh`。
 - **work / cups：全檔完成（2026-12-02）**，見計畫書 §17.6。2464 句平均 55.3 字（最短 42），全部稽核綠燈，尚未入庫。
 - **work / swords：全檔完成（2026-12-02）**，見計畫書 §17.7。2464 句平均 53.1 字（最短 42），全部稽核綠燈，尚未入庫。
-- **下一個：work / pentacles**。先寫 `scripts/pairtools/workSuits/pentacles.js`（`A`、`B`、`GOOD`，錢幣在工作裡的意思見 §17.2），
+- **（已完成）work / pentacles 的寫法**：先寫 `scripts/pairtools/workSuits/pentacles.js`（`A`、`B`、`GOOD`，錢幣在工作裡的意思見 §17.2），
   跑 `workOverlap.js pentacles` 到 0，再照 swords 的流程一段一段寫：`workHeads.js pentacles <大牌>`／`workHeads.js 錢幣X` 印開頭 →
   寫 tails.json → `seg.sh workHeads.js <tails> work pentacles <來源牌>`（`--- restate` 要 0）→ 每段 commit。
   寫每段前先看同一張大牌在前幾段用過的行動句（§17.7）。整檔寫完跑 `scripts/auditMixedVoice.js work pentacles`、
   `scripts/pairtools/checkColumn.js`、`checkRestate.js`（跨列重複要 0）、`scripts/auditPolarity.js`、`npm test`。work 四檔完成後回報前端 session。
+- **work / pentacles：全檔完成（2026-12-02）**，見計畫書 §17.8。2464 句平均 55.4 字（最短 42），全部稽核綠燈，尚未入庫。
+  **work 領域大×小 144 段全部完成**（四個花色 9856 句）。
+- **下一個：social 領域**（144 段）。照 work 的做法：先在計畫書寫 social 的規範章節（不預設對方的人際處境、著力點招式庫、
+  四個花色在人際裡的意思），再寫 social 版的大牌說法與組句工具（不能沿用 work 的 `workMajors.js` 說法），然後一個花色一個花色寫。
 
 ## 寫完之後（全部 720 段到齊才做）
 
