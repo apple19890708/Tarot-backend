@@ -1,8 +1,9 @@
-// 檢查 work 一個花色的兩套說法（A／B）有沒有互抄：同一張牌同一正逆，最長共同子字串 ≥ 6 字就列出（計畫書 §17.4）。
-//   node scripts/pairtools/workOverlap.js <花色>
+// 檢查一個花色的兩套說法（A／B）有沒有互抄：同一張牌同一正逆，最長共同子字串 ≥ 6 字就列出（計畫書 §17.4）。
+//   node scripts/pairtools/workOverlap.js <花色>             work 領域
+//   node scripts/pairtools/workOverlap.js <領域> <花色>      其他領域（讀 <領域>Suits/<花色>.js）
 const path = require('path')
-const suit = process.argv[2]
-const { A, B } = require(path.join(__dirname, 'workSuits', `${suit}.js`))
+const [domain, suit] = process.argv.length > 3 ? process.argv.slice(2) : ['work', process.argv[2]]
+const { A, B } = require(path.join(__dirname, `${domain}Suits`, `${suit}.js`))
 const lcs = (a, b) => {
   let best = 0
   for (let i = 0; i < a.length; i += 1) for (let j = 0; j < b.length; j += 1) {
