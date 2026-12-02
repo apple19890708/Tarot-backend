@@ -16,15 +16,15 @@ const SUIT_OF = { 權杖: 'wands', 聖杯: 'cups', 寶劍: 'swords', 錢幣: 'pe
 const suitOf = (card) => SUIT_OF[card.slice(0, 2)]
 const load = (suit) => require(path.join(__dirname, 'workSuits', `${suit}.js`))
 
-function connector(key, clause, n) {
-  const clash = (x) => clause.includes(x) || x.slice(-1) === clause[0]
+function connector(key, clause, n, opening = '') {
+  const clash = (x) => clause.includes(x) || opening.includes(x) || x.slice(-1) === clause[0]
   let c = CONN[key][n % 4]
   for (let d = 1; d < 4 && clash(c); d += 1) c = CONN[key][(n + d) % 4]
   return c
 }
 
 const join = (opening, firstGood, secondGood, second, n) =>
-  `${opening}，${connector((firstGood ? 'G' : 'B') + (secondGood ? 'G' : 'B'), second, n)}${second}。`
+  `${opening}，${connector((firstGood ? 'G' : 'B') + (secondGood ? 'G' : 'B'), second, n, opening)}${second}。`
 
 // 大→小：段序 s＝大牌、列序 i＝小牌；slot 0＝大正小正、1＝大正小逆、2＝大逆小正、3＝大逆小逆
 function heads(suit, major) {
