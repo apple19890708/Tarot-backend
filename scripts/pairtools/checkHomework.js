@@ -13,9 +13,12 @@ const TIME = /[一二兩三四五六七八九十半百0-9]+ ?個?(天|週|星期
 const QTY = /[二兩三四五六七八九十0-9]+ ?(個|件|點|條|次|頁|句|項|類|欄|步|樣|位|筆|成|段|種)/
 const WORDS = /清單|筆記|行事曆|寫成|列出|列成|記下|寫下|打分|表格|範本|便條|貼在/
 
+// 開頭本來就有的詞（「你在兩條路之間搖擺」後半再提「兩條路」）是在指涉牌面，不算作業。
 function hits(text) {
-  const tail = text.slice(text.indexOf('。') + 1)
-  return [TIME, QTY, WORDS].map((re) => (tail.match(re) || [])[0]).filter(Boolean)
+  const i = text.indexOf('。')
+  const head = text.slice(0, i)
+  const tail = text.slice(i + 1)
+  return [TIME, QTY, WORDS].map((re) => (tail.match(re) || [])[0]).filter((h) => h && !head.includes(h))
 }
 
 module.exports = { hits }
