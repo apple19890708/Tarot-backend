@@ -237,6 +237,10 @@ swords、wands、cups 全檔與 pentacles 的大→小，在 money 入庫（2026
   `scripts/pairtools/checkColumn.js`、`checkRestate.js`（跨列重複要 0）、`scripts/auditPolarity.js`、`npm test`。work 四檔完成後回報前端 session。
 - **work / pentacles：全檔完成（2026-12-02）**，見計畫書 §17.8。2464 句平均 55.4 字（最短 42），全部稽核綠燈，尚未入庫。
   **work 領域大×小 144 段全部完成**（四個花色 9856 句）。
+- **work 依計畫書 §19 重改：完成（2026-12-02）**。使用者退件「三天觀察期、整理成三點」這類作業式建議後決定：
+  money、love 不動，work 全部重改後半（開頭不動）。四檔 9856 句平均約 80 字、最短 61 字，全部稽核綠燈
+  （含 `checkHomework` 0），`npm test` 689 項通過，尚未入庫。寫法細節見計畫書 §19「進度」。
+  §17.3 的著力點招式庫已作廢；social、study 一開始就照 §19 寫。
 - **下一個：social 領域**（144 段）。照 work 的做法：先在計畫書寫 social 的規範章節（不預設對方的人際處境、著力點招式庫、
   四個花色在人際裡的意思），再寫 social 版的大牌說法與組句工具（不能沿用 work 的 `workMajors.js` 說法），然後一個花色一個花色寫。
 
