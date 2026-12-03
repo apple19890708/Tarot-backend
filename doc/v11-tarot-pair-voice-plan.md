@@ -1419,6 +1419,45 @@ work 四個花色、144 段、9856 句的後半全部照新寫法換掉（開頭
 - 每個花色先跑 `node scripts/pairtools/workOverlap.js study <花色>` 到 0。
 - 每段流程與 social 相同（§18.4）：`studyHeads.js` 印開頭 → 手寫 tails.json → `seg.sh studyHeads.js <tails> study <花色> <來源牌>` → 全部 0 → commit。
 
+## 21. 大×大 改寫規範（2026-12-03 起）
+
+五個領域的 `major.js` 都是 2026-10-15 的舊寫法（平均 22～24 字，一個判斷＋一句短評），`auditMajorVoice` 的三項是綠的，但沒有深度。
+2026-12-03 使用者說「全部接著做完」，大×大照新標準重寫。
+
+### 21.1 範圍與做法
+
+- **五個領域都照 §19**（格言→機制→方向，不給作業）。§19 的「money、love 不動」指的是已經寫好的大×小；
+  大×大從來沒照新標準寫過，新寫的文字一律用最新的寫法。使用者若要 money、love 的大×大保留帶作業的舊口吻，另行決定。
+- **開頭沿用，只換後半**（同 work 重改，§19）：開頭＝第一個句號（含）之前。舊開頭已通過「同一張來源牌開頭不重複」，
+  沿用可以保住這一點。只有開頭本身違反該領域的 `checkScope` 詞表、或和後半接不起來時才改開頭，改了要重跑 `auditMajorVoice`。
+- 有 4%～6% 的舊句子只有一句（例如「敢開始又推得動，這科進度會很快。」），開頭就是整句，後半照樣補三步。
+- 撰寫單位：一張來源牌＝一段（21 列、84 句），每領域 22 段，每段一個 commit。
+
+### 21.2 寫法
+
+- 後半三句同 §19「實際寫法的細節」：格言只講一邊、機制把兩張大牌的狀態各換句話說一次、方向具體但不是作業。
+- 兩張都是大牌，份量比大×小重：機制要講「這兩股力量湊在一起」的結果（推動、抵消、放大、拖住），不要只是並列。
+- 領域口吻照各領域的大牌說法表：work 用 `workMajors.js`、social 用 `socialMajors.js`、study 用 `studyMajors.js`；
+  love、money 沒有說法表，照 §15（love 不預設關係已成立）與 §11（money 不預設有房貸、在接案）。
+- 字數：平均 75 字以上、最短 60 字。舊開頭平均只有 13～14 字，後半要寫到 60 字左右。
+- A→B 與 B→A 都在同一檔，`checkMirror` 照樣適用（slot 0↔0、1↔2、2↔1、3↔3）。
+
+### 21.3 工具（2026-12-03 起支援 `major`）
+
+```
+node scripts/pairtools/retail.js <領域> major --show <大牌>      印出這一段 21 列的開頭
+node scripts/pairtools/retail.js <領域> major <tails.json>      {"src":"<大牌>","tails":{"<另一張大牌>":[4 段後半],...}}
+sh scripts/pairtools/segcheck.sh <領域> major <大牌>            scope／mirror／tail／restate／homework／子句重複／字數
+node scripts/auditMajorVoice.js <領域>                          整句重複、既…也、外文、開頭重複、字數（平均／最短／不足 60）
+```
+
+`checkScope`、`checkHomework`、`checkRestate`、`retail.js` 在花色給 `major` 時改看大×大的列；其他花色照舊只看大×小。
+
+### 21.4 驗收
+
+每個領域：`auditMajorVoice` 整句重複 0、既…也 0、外文 0、開頭重複 0 / 22、平均 ≥ 75、不足 60 字 0；
+`checkScope／checkMirror／checkTail／checkRestate／checkHomework <領域> major` 全部 0；`npm test` 通過。
+
 ## 16. 小×小 改產生器（2026-12-01 完成）
 
 使用者指示「照計畫書將剩下的直接做完」，照 §14.6 的順序先做小×小。範圍 61600 句（每領域 12320 句：同花色 2912 ＋ 跨花色 9408）。

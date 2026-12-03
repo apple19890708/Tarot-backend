@@ -31,7 +31,7 @@ if (require.main === module) {
     process.exit(1)
   }
   const { COMBOS } = require(path.join(__dirname, '..', 'pairs', domain, `${suit}.js`))
-  const rows = COMBOS.filter((r) => MAJORS.includes(r[0]) !== MAJORS.includes(r[1]))
+  const rows = COMBOS.filter((r) => suit === 'major' || MAJORS.includes(r[0]) !== MAJORS.includes(r[1]))
     .filter((r) => !only || r[0] === only)
   let total = 0
   let bad = 0

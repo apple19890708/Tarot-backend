@@ -81,7 +81,7 @@ const { COMBOS } = require(path.join('..', 'pairs', domain, suit + '.js'));
 
 const isMajor = (n) => MAJORS.includes(n);
 const rows = COMBOS
-  .filter((r) => isMajor(r[0]) !== isMajor(r[1]))
+  .filter((r) => suit === 'major' || isMajor(r[0]) !== isMajor(r[1]))
   .filter((r) => !only.length || only.includes(r[0]));
 
 let total = 0;

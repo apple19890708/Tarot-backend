@@ -11,7 +11,8 @@ const MAJORS = ['愚人', '魔術師', '女祭司', '女皇', '皇帝', '教皇'
 const [domain, suit, arg, src] = process.argv.slice(2)
 const { COMBOS } = require(path.join(__dirname, '..', 'pairs', domain, `${suit}.js`))
 const head = (t) => t.slice(0, t.indexOf('。') + 1)
-const segment = (s) => COMBOS.filter((r) => r[0] === s && MAJORS.includes(r[0]) !== MAJORS.includes(r[1]))
+// suit＝major 時是大×大（major.js 全部都是大牌對大牌）
+const segment = (s) => COMBOS.filter((r) => r[0] === s && (suit === 'major' || MAJORS.includes(r[0]) !== MAJORS.includes(r[1])))
 
 if (arg === '--show') {
   for (const [, to, texts] of segment(src)) console.log(to, JSON.stringify(texts.map(head)))

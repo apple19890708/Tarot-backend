@@ -8,6 +8,7 @@
 //   1. 同一張來源牌的 84 句，開頭不得重複
 //   2. 整個領域內不得有一模一樣的句子
 //   3. 不得再出現「既…也…」這個舊模具
+//   4. （§21，2026-12-03）字數平均 75 以上、最短 60；外文 0
 const DOMAINS = ['love', 'work', 'money', 'social', 'study']
 
 function auditDomain(domain) {
@@ -44,12 +45,20 @@ function auditDomain(domain) {
     sentences[text] = (sentences[text] || 0) + 1
   })
   const repeated = Object.entries(sentences).filter(([, count]) => count > 1)
-  const oldMould = all.filter((text) => /既[^，]*也/.test(text))
+  // 「既…也…」只看同一句之內（不跨句號，避免「既有的方式。……也」誤判）
+  const oldMould = all.filter((text) => text.split('。').some((part) => /既[^，]*也/.test(part)))
+  const FOREIGN = /[A-Za-z]/
+  const foreign = all.filter((text) => FOREIGN.test(text))
+  const lengths = all.map((text) => [...text].length)
+  const avg = lengths.reduce((a, b) => a + b, 0) / lengths.length
 
   console.log(`\n=== ${domain}（${sources.length} 張來源牌、${all.length} 句）===`)
   console.log(`  整句重複：${repeated.length}`)
   console.log(`  仍用「既…也…」：${oldMould.length}`)
+  console.log(`  外文：${foreign.length}`)
   console.log(`  開頭有重複的來源牌：${bad.length} / ${sources.length}`)
+  // 計畫書 §21：大×大照 §19 的深度標準，平均 75 字以上、最短 60 字
+  console.log(`  字數：平均 ${avg.toFixed(1)}、最短 ${Math.min(...lengths)}、不足 60 字 ${lengths.filter((n) => n < 60).length} 句`)
   bad.forEach((line) => console.log(`    ${line}`))
   repeated.slice(0, 5).forEach(([text, count]) => console.log(`    整句 ×${count}：${text}`))
 }

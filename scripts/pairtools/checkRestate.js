@@ -18,7 +18,8 @@ if (!domain || !suit) {
 const { COMBOS } = require(path.join('..', 'pairs', domain, suit + '.js'));
 const MAJORS = ['愚人', '魔術師', '女祭司', '女皇', '皇帝', '教皇', '戀人', '戰車', '力量', '隱士',
   '命運之輪', '正義', '吊人', '死神', '節制', '惡魔', '塔', '星星', '月亮', '太陽', '審判', '世界'];
-const mixed = COMBOS.filter((r) => MAJORS.includes(r[0]) !== MAJORS.includes(r[1]));
+// suit＝major 時檢查大×大（major.js 全部都是大牌對大牌）
+const mixed = suit === 'major' ? COMBOS : COMBOS.filter((r) => MAJORS.includes(r[0]) !== MAJORS.includes(r[1]));
 
 const STOP = /^(你的|你在|你們|一個|這件|自己|的人|的時|時候|沒有|不是|一直|已經|還是|可以|什麼|你對|你很|你把|大家|了，)$/;
 const share = (a, b) => {
