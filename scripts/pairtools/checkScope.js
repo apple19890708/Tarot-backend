@@ -89,8 +89,10 @@ let flagged = 0;
 for (const [from, to, texts] of rows) {
   texts.forEach((text, slot) => {
     total += 1;
+    // 子字串誤判：「預期中」含「期中」、「被當成」含「被當」，比對前先拿掉
+    const plain = text.replace(/預期中|被當成|被當作/g, '');
     const hits = Object.entries(SCOPED)
-      .filter(([word, allowed]) => text.includes(word) && !allowed.includes(from) && !allowed.includes(to))
+      .filter(([word, allowed]) => plain.includes(word) && !allowed.includes(from) && !allowed.includes(to))
       .map(([word]) => word);
     if (!hits.length) return;
     flagged += 1;
