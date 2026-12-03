@@ -253,3 +253,4 @@ swords、wands、cups 全檔與 pentacles 的大→小，在 money 入庫（2026
 2. `node scripts/auditPolarity.js` 必須維持 0
 3. `node scripts/auditPairStyle.js`
 4. 自己抽幾個牌陣看解讀讀起來對不對
+- social、study 大×小（各 144 段）與五領域大×大（§21）：完成（2026-12-03），全部未入庫。待決定：格言「兩邊都講」要不要再收緊（§18.5）。
