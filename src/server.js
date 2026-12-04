@@ -126,6 +126,11 @@ app.use('/cards', express.static(CARDS_DIR, { maxAge: '7d' }))
 const LENORMAND_DIR = path.join(__dirname, '..', 'public', 'lenormand')
 app.use('/lenormand', gzipStatic(LENORMAND_DIR, { maxAgeSeconds: 7 * 24 * 60 * 60 }))
 app.use('/lenormand', express.static(LENORMAND_DIR, { maxAge: '7d' }))
+// 托特牌面（v30）：原創 SVG（scripts/thoth/buildCardArt.js 產生），每張 3～8KB，快取設定同 /lenormand。
+// 牌面是公開的靜態檔（和塔羅、雷諾曼一樣不需登入）；牌義與解讀在 /api/thoth，那邊才要登入（D2）
+const THOTH_DIR = path.join(__dirname, '..', 'public', 'thoth')
+app.use('/thoth', gzipStatic(THOTH_DIR, { maxAgeSeconds: 7 * 24 * 60 * 60 }))
+app.use('/thoth', express.static(THOTH_DIR, { maxAge: '7d' }))
 
 function isDatabaseReady() {
   return mongoose.connection.readyState === 1

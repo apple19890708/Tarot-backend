@@ -1,7 +1,7 @@
 # v30　托特塔羅占卜系統
 
 建立日期：2026-12-04
-狀態：實作中（階段 1 完成，2026-12-04）
+狀態：實作中（階段 1、2 完成，2026-12-04）
 
 ## 一、目標
 
@@ -262,6 +262,10 @@
 - **本命旬**（可不填）：問題步驟可以輸入出生日期，換算出生那天太陽所在的旬和宮廷牌範圍。
   - 不需要出生時間：以當天台北中午計算。只算太陽（見「不做的事」）。
   - 剛好落在兩旬交界（±0.5° 內）時，兩張都列出，標明「交界日」。
+    - 交界日的定義：台北中午的太陽黃經，離某一旬的邊界不到 0.5°。
+    - 換算由前端做（`Tfontend` 的 `src/lib/thoth/zodiac.ts` 的 `birthDecanPayload()`）。交界日多送一個 `birthDecanAlt`，是邊界另一側相鄰的那一旬。
+    - 例：2026-03-20 的 `birthDecan` 是 35，`birthDecanAlt` 是 0。
+    - T8 兩旬都比對，標「交界日」。2026-12-04 由前端 session 轉達使用者的決定。
   - **隱私**：見 D6。建議只存換算後的旬編號（0～35），不存出生日期本身。前端可以讓使用者勾選「記住」，存在瀏覽器裡。
 - 今日星空和本命旬都是**加註**：抽到相關的牌時特別標出（規則 T7、T8），不改變牌義本身。
 
@@ -351,12 +355,16 @@
 | GET | `/cards` | 78 張牌，含對應與牌義 |
 | GET | `/spreads` | 牌陣定義 |
 | GET | `/sky?at=` | 今日星空：七顆星的黃經、星座、旬、旬牌、逆行與停滯、月相，以及太陽落在範圍內的宮廷牌；`at` 省略時是現在。結果以 10 分鐘為單位快取，同一段時間的請求只算一次 |
-| POST | `/readings/draw` | `{ question, spreadKey, domain?, birthDecan? }` → 後端洗牌，回傳牌、位置、分析、今日星空 |
-| POST | `/readings/manual` | `{ question, spreadKey, cards: [id…], birthDecan? }`：扇形或輸入實體牌，後端依牌號重算 |
+| POST | `/readings/draw` | `{ question, spreadKey, domain?, birthDecan?, birthDecanAlt? }` → 後端洗牌，回傳牌、位置、分析、今日星空 |
+| POST | `/readings/manual` | `{ question, spreadKey, cards: [id…], birthDecan?, birthDecanAlt? }`：扇形或輸入實體牌，後端依牌號重算 |
 | POST | `/readings/narrate` | 另外要 AI 權限；NDJSON 串流，走 `streamAiResponse` |
 | POST／GET／DELETE | `/readings`、`/readings/:id` | 保存、列表、詳情、刪除（連同日記） |
 
 - `birthDecan`：0～35 的整數。前端換算出生日期後只送這個數字，出生日期不送到後端（D6）。前端勾選「記住」時，日期存在瀏覽器的 localStorage，不存帳號。
+- `birthDecanAlt`：可選，只在交界日出現（3-4），0～35 的整數。
+  - 只有同時帶 `birthDecan` 時才收。
+  - 必須和 `birthDecan` 相鄰：差 1，或 35 與 0 繞回。
+  - 不合法一律回 400。
 - 驗證：牌號必須是 0～77、不重複、張數和牌陣一致；問題沿用 `validateQuestion`。
 - 分析一律由後端依牌號重算。回應走 `res.json()`，牌義全文由 `/cards` 提供、前端快取，抽牌回應只帶 id 與分析。
 
@@ -367,6 +375,7 @@
   - `cards: [Number]`
   - `skyAt: Date`：抽牌時間，重算今日星空用
   - `birthDecan`：可空
+  - `birthDecanAlt`：可空，只有交界日才有；重看紀錄時才標得出交界日
   - `narration`、`createdAt`
 - 分析不存，讀取時重算，沿用 v13 的決定。重算今日星空要用 `skyAt`，不能用讀取的時間。
 - 每人上限 100 筆，用 `trimHistory`。
@@ -470,7 +479,7 @@
       "celticHints": { "present": "…", "challenge": "…", "foundation": "…", "past": "…", "conscious": "…",
                        "near-future": "…", "self": "…", "environment": "…", "hopes-fears": "…", "outcome": "…" },  // D9，key 和凱爾特十字的 position.key 相同
       "correspondenceNote": "…",          // 一兩句白話：占星與生命之樹位置代表什麼
-      "image": "/thoth/lust.svg"          // 階段 2 才產生；在那之前會 404，前端要有預設圖
+      "image": "/thoth/lust.svg"          // 後端根目錄的相對路徑（同雷諾曼 /lenormand/…），公開、不需登入、快取 7 天
     }
   ],
   "suits": [{ "key": "wands", "zh": "權杖", "en": "Wands", "rws": "權杖", "element": "fire" }, "…"],
@@ -521,7 +530,7 @@
 | 0 | 使用者確認決定事項 D1～D13 | 完成（2026-12-04） |
 | 1 | 後端資料與權限：`cards.js`（78 張對應＋Claude 撰寫的牌義與受阻說法）、`astrology.js`、`treeOfLife.js`、`spreads.js`、凱爾特十字的逐張位置提示（780 句）、`routes/thoth.js`（`requireAuth`）、`/cards`、`/spreads`；資料完整性測試；api-reviewer | **完成（2026-12-04）**：形狀見 3-13 |
 | 1F | 前端入口：`/thoth` 路由（要登入）、`DivinationMenu` 加「托特」、會員選單紀錄；`/thoth` 頁先放骨架 | 未開始 |
-| 2 | 原創 SVG：共用牌框、78 張主圖、`buildCardArt.js`、預覽頁、`/thoth` 靜態路由、牌背 | 未開始 |
+| 2 | 原創 SVG：共用牌框、78 張主圖、`buildCardArt.js`、預覽頁、`/thoth` 靜態路由、牌背 | **後端完成（2026-12-04）**：牌背是前端 `pixelArt.ts`（3-5），留給前端 |
 | 3 | 星空計算：安裝 `astronomy-engine@2.1.19`；`src/lib/astro/sky.js`（七顆星、旬、逆行、月相、宮廷範圍）、`/sky`、本命旬換算；用天文台公布的節氣、月相、逆行時刻測試；量記憶體 | 未開始 |
 | 4 | 規則引擎 T1～T8＋formatter＋`draw`／`manual`（`single`、`dignity-3`、`elements-5`、`celtic-cross`）；邊界測試、模擬觸發率 | 未開始 |
 | 5 | 前端占卜流程與專屬區塊：`ThothView`、`SkyBanner`、`ThothCorrespondence`、`DignityStrip`、`TreeOfLifeDiagram`、`ZodiacWheel`、`ThothAnalysisPanel`、放大背面的對應卡片 | 未開始 |
@@ -582,6 +591,33 @@
     - 補「requireAuth 是 router 第一層」的結構測試，避免之後新端點寫到它前面。
     - 查表的 Map 沿用雷諾曼，凍結擋不住 set／delete，註解寫明只讀。
   - 測試：`test/thoth.test.js` 14 項（資料完整性 3-2 全部條目、權限、權限結構、回應形狀），`npm test` 712 項通過。
+
+- 2026-12-04：前端 session 轉達使用者的決定：交界日前端多送 `birthDecanAlt`。
+  - 後端在 draw、manual 接收並驗證，規則是必須和 `birthDecan` 相鄰。
+  - `ThothReading` 也存這個欄位。
+  - 寫進 3-4、3-8、3-9，階段 4 實作，存檔部分在階段 7。
+- 2026-12-04（階段 2 完成）：
+  - 牌面 350×600，深色底、雙層金框；四個花色各一組主色，大牌用金紫（3-5）。
+  - 版面：
+    - 上方左角是大牌的希伯來字母，或小牌的質點編號；中間是大牌的羅馬數字、數字牌的標題，或宮廷牌的子元素。
+    - 上方右角是占星或元素符號：數字牌放「行星在星座」兩個，宮廷牌與公主放子元素的兩個元素，王牌放花色元素。
+    - 下方是中文名、英文名，再一行對應說明：大牌寫「第 N 路徑・字母名」，小牌寫「質點・四界」。
+  - 數字牌的主圖由版型產生，不各寫一個模組：把 n 個花色物件放在生命之樹的第 1～n 個質點上，其餘質點與路徑淡淡畫出，這張牌自己的質點加光暈。一眼看得出牌在樹上的位置。
+  - 王牌與宮廷牌也由版型產生：
+    - 王牌：大的花色物件，加上它管的象限三個星座。
+    - 宮廷牌：階級徽記加兩個元素，不畫人像。騎士是長矛與翼，女王是王座與新月，王子是戰車輪，公主是祭壇。
+  - 大牌 22 個主圖模組（`scripts/thoth/motifs/<slug>.js`），都是幾何、符號化的原創圖。
+    - 刻意避開宗教或教派標誌：隱士的燈裡用八芒星，不用六芒星；藝術的火、水三角錯開，不排成六芒星。
+  - 占星符號：12 星座、7 行星、4 元素都畫成路徑（`scripts/thoth/lib/glyphs.js`），測試會擋 Unicode 占星字元與 emoji。
+  - 希伯來字母用文字加字型備援清單：Windows 的 Chromium 顯示正常；iOS、Android 實機還沒確認。
+  - 大小：每張 3.1～7.8KB，78 張合計 383KB，gzip 後 107KB。`gzipStatic` 啟動時常駐記憶體，量級和雷諾曼相同。
+  - `/thoth` 靜態路由照 `/lenormand`：公開、7 天快取、ETag。牌面只有名稱與對應符號，牌義仍在要登入的 `/api/thoth`。
+  - 牌背依 3-5 由前端 `pixelArt.ts` 畫，不在後端。
+  - api-reviewer 審查：掛載順序、路徑穿越、跳脫、公開內容、記憶體都沒問題。改了兩項，三套牌一起改：
+    - 測試原本用黑名單擋危險內容，擋不到這幾種寫法：`<set attributeName="href">`、`onload ="…"`（等號前有空白）、`<!DOCTYPE>`、`<style>`。
+      改成白名單 `scripts/lib/svgSafety.js`，只允許產生器用到的元素與屬性，`url()` 只能指向自己的定義。塔羅、雷諾曼、托特的牌面測試共用。
+    - 測試補上「靜態路由掛在 `securityHeaders()` 後面」的檢查（`/cards`、`/lenormand`、`/thoth`），否則牌面不會帶 CSP 與 nosniff。
+  - 測試：`test/thothArt.test.js` 6 項，涵蓋檔案齊全、SVG 合法與大小、和來源一致、沒有 Unicode 符號與偉特名稱、牌面標示和資料一致、靜態路由。`npm test` 718 項通過。
 
 ## 附錄 A　大牌對應（克勞利托特體系）
 

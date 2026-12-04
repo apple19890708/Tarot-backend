@@ -11,6 +11,7 @@ const { idOf } = require('../scripts/tarot/lib/frame')
 const http = require('http')
 const zlib = require('zlib')
 const express = require('express')
+const { svgSafetyProblems, mountedAfterSecurityHeaders } = require('../scripts/lib/svgSafety')
 const { securityHeaders } = require('../src/lib/securityHeaders')
 const { gzipStatic } = require('../src/lib/gzipStatic')
 
@@ -67,7 +68,8 @@ test('牌面：合法的 SVG（7:12、標籤成對、沒有腳本或外部資源
     assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 350 600"/, label)
     assert.ok(svg.endsWith('</svg>'), label)
     assert.equal(unbalancedTags(svg), null, label)
-    assert.doesNotMatch(svg, /<script|<image|<foreignObject|\bon[a-z]+=|href=|@import|url\((?!#)/i, `${label} 有腳本或外部資源`)
+    // 白名單：只允許產生器用到的元素與屬性（scripts/lib/svgSafety.js，三套牌共用）
+    assert.deepEqual(svgSafetyProblems(svg, { idPrefix: idOf(card) }), [], `${label} 有不允許的內容`)
     assert.doesNotMatch(svg, /NaN|undefined|Infinity/, `${label} 有算錯的數字`)
     const ids = [...svg.matchAll(/ id="([^"]+)"/g)].map((m) => m[1])
     assert.ok(ids.length > 0 && ids.every((id) => id.startsWith(idOf(card))), `${label} id 沒有前綴`)
@@ -131,4 +133,6 @@ test('靜態路由 /cards：SVG 送 gzip、jpg 照舊送原檔，兩者都快取
   const serverSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8')
   assert.match(serverSource, /app\.use\('\/cards', gzipStatic\(CARDS_DIR, \{ maxAgeSeconds: 7 \* 24 \* 60 \* 60 \}\)\)/)
   assert.match(serverSource, /app\.use\('\/cards', express\.static\(CARDS_DIR, \{ maxAge: '7d' \}\)\)/)
+  // 掛在 securityHeaders 後面，牌面才會帶 CSP、nosniff、CORP
+  assert.ok(mountedAfterSecurityHeaders(serverSource, '/cards'))
 })
