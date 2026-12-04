@@ -133,7 +133,9 @@ function fakeModels({ dailyRows = [], readings = [], journals = [], cardMissing 
       )
     },
   }
-  return { DailyCard, Card, Reading, JournalEntry }
+  // 托特紀錄（v30）：月曆一律查，這裡沒有資料
+  const ThothReading = { find: () => query([]) }
+  return { DailyCard, Card, Reading, JournalEntry, ThothReading }
 }
 
 function appWith(models, { clock = '2026-11-20T02:00:00Z', orientation = 'upright' } = {}) {

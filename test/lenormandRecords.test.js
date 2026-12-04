@@ -288,6 +288,7 @@ function calendarApp({ lenormandRows, user }) {
       Reading: { find: (filter) => query(tarot.filter((doc) => matches(doc, filter))) },
       JournalEntry: { find: (filter) => query(journals.filter((doc) => doc.entryDate >= filter.entryDate.$gte && filter.targetKind.$in.includes(doc.targetKind))) },
       LenormandReading: { find: (filter) => query(lenormandRows.filter((doc) => matches(doc, filter))) },
+      ThothReading: { find: () => query([]) },
       now: () => new Date('2026-11-25T08:00:00Z'),
     }),
   )

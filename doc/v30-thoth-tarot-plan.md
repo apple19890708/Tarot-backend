@@ -1,7 +1,7 @@
 # v30　托特塔羅占卜系統
 
 建立日期：2026-12-04
-狀態：實作中（階段 1～4 完成，階段 6 後端完成，2026-12-04）
+狀態：實作中（階段 1～4、7 完成，階段 6 後端完成，2026-12-04）
 
 ## 一、目標
 
@@ -389,6 +389,7 @@
 - 每人上限 100 筆，用 `trimHistory`。
 - 刪除帳號的清單加入 `ThothReading`。
 - 月曆每筆的 `deck` 多一個值 `thoth`；`JournalEntry.TARGET_KINDS` 加 `thoth`。
+- 保存時另外收抽牌時間 `at`（7 天內），API 形狀見 3-16。
 
 ### 3-10 AI 解讀
 
@@ -683,6 +684,53 @@
 }
 ```
 
+### 3-16 紀錄 API 形狀（階段 7 定稿，前端照這一節）
+
+四支端點都在 `/api/thoth` 底下，要登入（D2，不另設權限）。紀錄只看得到、刪得到自己的；別人的、不存在的、格式不對的 id（不是 24 碼 hex）一律 404。資料庫沒連上時回 503（抽牌、星空不受影響）。
+
+| 方法 | 路徑 | 送出 | 回應 |
+|---|---|---|---|
+| POST | `/readings` | 和 `manual` 相同的欄位（`question`、`spreadKey`、`cards`、`domain?`、`birthDecan?`、`birthDecanAlt?`）＋ `mode?`、`at?` | 201 `{ id, createdAt }` |
+| GET | `/readings?page=&pageSize=` | — | `{ page, pageSize, total, readings: [摘要] }` |
+| GET | `/readings/:id` | — | 3-15 的回應 ＋ `id`、`createdAt`、`narration` |
+| DELETE | `/readings/:id` | — | `{ deleted: true }`，連同 `thoth:<id>` 的日記 |
+
+- 保存只收輸入，驗證和 `manual` 完全相同（同一個 `validateCommon`、`validateCardIds`）。分析、文字、星空都不收，送了也忽略。
+- `mode`：`draw` 或 `manual`，沒送或 null 存成 `manual`；其他值 400。前端扇形、輸入實體牌都送 `manual`，後端洗牌的送 `draw`。
+- `at`：**請送回抽牌回應裡的 `at`**（已經是 10 分鐘一段的 ISO 時間）。
+  - 要含時區的 ISO 時間，格式同 `/sky?at=`。
+  - 不能比現在晚 5 分鐘以上，也不能早於 7 天前，否則 400。星空依它重算，任意填會讓紀錄顯示沒抽過的星空。
+  - 沒送或 null：當成現在。
+- `domain`：存使用者自己選的類型；沒選存 null，讀取時再看問題關鍵詞（和抽牌時一樣）。
+- 本命旬只存旬編號（D6），詳情的 `birth` 由它重算，交界日也看得出來。
+- AI 解讀（`narration`）在階段 8 才接；目前保存時送了也不存，詳情的 `narration` 一律是 null。
+- 詳情用存下的 `skyAt` 重算今日星空：隔天、隔月打開，今日旬牌、逆行、單張牌陣的旁邊那張都還是抽牌那一刻的。存下的資料重算不了（牌陣改版後張數不符、時間超出 1900～2100）時回 409。
+- 分頁：`pageSize` 預設 20、最多 50；`page` 不合法當第 1 頁。依建立時間新到舊。
+- 每人最多 100 筆，超過從最舊的刪，連同那幾筆的日記。
+
+列表的摘要：
+
+```jsonc
+{
+  "id": "…",                   // 24 碼 hex
+  "question": "工作要不要換",
+  "domain": null,              // 使用者選的類型；沒選是 null
+  "spreadKey": "dignity-3",
+  "spreadName": "…",
+  "cardCount": 3,
+  "cards": [{ "id": 16, "nameZh": "…" }],   // 只列前 5 張
+  "hasNarration": false,
+  "skyAt": "2026-12-04T04:00:00.000Z",     // 抽牌時間
+  "createdAt": "…"
+}
+```
+
+其他地方：
+
+- 月曆 `GET /api/calendar`：每筆的 `deck` 多一個值 `thoth`；`cards` 是前 5 張的中文牌名（托特沒有正逆位，不加「正」「逆」）。所有登入會員都列，不看雷諾曼權限。
+- 日記：`target` 接受 `thoth:<紀錄 id>`，要是本人的托特紀錄；不另外檢查權限。月曆的日記也列 `thoth:` 開頭的。
+- 刪除帳號會一併刪掉 `ThothReading`。
+
 ## 四、階段與進度
 
 | 階段 | 內容 | 狀態 |
@@ -695,7 +743,7 @@
 | 4 | 規則引擎 T1～T8＋formatter＋`draw`／`manual`（`single`、`dignity-3`、`elements-5`、`celtic-cross`）；邊界測試、模擬觸發率 | **完成（2026-12-04）**：形狀見 3-15 |
 | 5 | 前端占卜流程與專屬區塊：`ThothView`、`SkyBanner`、`ThothCorrespondence`、`DignityStrip`、`TreeOfLifeDiagram`、`ZodiacWheel`、`ThothAnalysisPanel`、放大背面的對應卡片 | 未開始 |
 | 6 | 專屬牌陣：`tree-of-life`、`zodiac-12` 與 T9；前端格子排法與輸入 | **後端完成（2026-12-04）**：形狀見 3-6、3-15；前端格子與輸入待做 |
-| 7 | 紀錄：`ThothReading`、保存、我的紀錄、月曆、日記、刪帳號清單 | 未開始 |
+| 7 | 紀錄：`ThothReading`、保存、我的紀錄、月曆、日記、刪帳號清單 | **後端完成（2026-12-04）**：形狀見 3-16；前端的保存按鈕、我的紀錄頁待做 |
 | 8 | AI 解讀：托特提示詞、每日次數、`checks`；實際呼叫前取得使用者同意 | 未開始 |
 
 每個階段交付前跑兩邊的驗證：後端 `npm test`；前端 `npm run check:rules && npm run build && npm test`。改到路由、權限、Model 的階段請 api-reviewer 審查；改到畫面的階段照 `ui-check`；改到規則與門檻的階段照 `heuristic-check`。
@@ -909,6 +957,24 @@
     - `test/thothRules.test.js` 新增四項：T9 三種牌陣，以及大牌陣尊貴段落的縮寫；隨機文字測試擴大到六種牌陣、600 次。
     - 故意改壞 5 處（對宮、行星本位、路過、尊貴縮寫、宮位格子），都會被擋住。其中「路過」一開始只測到路徑起點那一端，已補上終點端的案例。
     - `npm test` 752 項通過。
+- 2026-12-04（階段 7 後端完成）：
+  - 紀錄照雷諾曼的做法（v13：只存輸入，讀取時重算）。API 形狀寫在 3-16。
+  - 保存多收抽牌時間 `at`，限 7 天內、最多比現在晚 5 分鐘。
+    - 理由：詳情的星空依它重算，不限制的話可以存出一個沒抽過的星空。
+    - 7 天是給「抽完放著、隔幾天才按保存」留的空間。前端照規定會在抽牌後當場保存。
+  - `domain` 存使用者自己選的，沒選存 null，讀取時再看關鍵詞（和雷諾曼一樣）。
+  - AI 解讀在階段 8 才接，目前保存時送了也不存，不回 400，前端先送也不會壞。
+  - 托特整個 router 只要登入（D2），沒有權限被收回的情況。所以刪除端點不必放在權限前面，也不做雷諾曼的 `/my-data`。
+  - api-reviewer：沒有必須修的。建議都先不改，理由如下：
+    - 月曆依保存時間 `createdAt` 歸日，不是抽牌時間 `skyAt`。和塔羅、雷諾曼一致；照前端流程，兩者最多差幾分鐘。要改用 `skyAt` 再請使用者決定。
+    - 保存沒有寫入限速。塔羅、雷諾曼也沒有，每人 100 筆由 `trimHistory` 封頂。要加的話三套一起加（照 `journal.js` 的 `defaultWriteLimiter`）。
+    - 刪紀錄時日記刪除失敗只寫 log，同雷諾曼的取捨；刪帳號時會清掉。
+    - 前端月曆（`CalendarDayDetail.vue`）與日記頁（`JournalView.vue`）還不認得 `thoth`，要和前端的保存功能一起上線。已轉告前端。
+  - 測試：
+    - 新增 `test/thothRecords.test.js` 13 項。
+    - 詳情和當時 manual 的回應逐欄相同；換了讀取時間，星空仍是抽牌那一刻的。
+    - 月曆的兩個舊測試補上假的 `ThothReading`。
+    - `npm test` 765 項通過。
 
 ## 附錄 A　大牌對應（克勞利托特體系）
 

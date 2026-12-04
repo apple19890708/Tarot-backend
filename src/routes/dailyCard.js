@@ -4,6 +4,7 @@
 //   POST /daily-card/claim      訪客抽的牌在登入或註冊後存進月曆（要登入，只收今天的憑證）
 //   GET  /calendar?month=YYYY-MM 這個月每一天的每日一牌與占卜紀錄摘要（要登入，只看自己的）
 //        v27：占卜紀錄每筆帶 deck（tarot／lenormand）；雷諾曼紀錄與日記只列給有雷諾曼權限的人
+//        v30：deck 多一個 thoth；托特開放給所有登入會員（D2），紀錄與日記一律列
 // 每日一牌不呼叫 AI（v26 不做的事）。依賴可以注入，測試不必連資料庫。
 const express = require('express')
 const { createGuestLimiter } = require('../lib/guestLimiter')
@@ -14,6 +15,8 @@ const ReadingModel = require('../models/Reading')
 const JournalEntryModel = require('../models/JournalEntry')
 const LenormandReadingModel = require('../models/LenormandReading')
 const { cardById: lenormandCardById } = require('../data/lenormand/cards')
+const ThothReadingModel = require('../models/ThothReading')
+const { cardById: thothCardById } = require('../data/thoth/cards')
 const { userCanUseLenormand } = require('../middleware/auth')
 const { taipeiDayKey, monthRange, streakOf, dailyCardView } = require('../services/dailyCard')
 const { signDailyClaim, verifyDailyClaim } = require('../lib/jwt')
@@ -24,6 +27,7 @@ const STREAK_LOOKBACK = 400
 const READINGS_PER_DAY = 20
 // 月曆上雷諾曼紀錄列幾張牌名（和紀錄列表一樣）
 const { PREVIEW_CARDS: LENORMAND_PREVIEW_CARDS } = LenormandReadingModel
+const { PREVIEW_CARDS: THOTH_PREVIEW_CARDS } = ThothReadingModel
 
 async function defaultPickCard(Card) {
   const [card] = await Card.aggregate([{ $sample: { size: 1 } }])
@@ -43,6 +47,7 @@ function createDailyCardRouter({
   Reading = ReadingModel,
   JournalEntry = JournalEntryModel,
   LenormandReading = LenormandReadingModel,
+  ThothReading = ThothReadingModel,
   pickCard = () => defaultPickCard(Card),
   randomOrientation = () => (Math.random() < 0.5 ? 'upright' : 'reversed'),
   now = () => new Date(),
@@ -211,8 +216,8 @@ function createDailyCardRouter({
       const today = taipeiDayKey(now())
       // 雷諾曼（v27）：沒開通或被收回的人不列雷諾曼紀錄與日記（資料本身不刪，重新開通後又看得到）
       const lenormand = userCanUseLenormand(req.user)
-      const journalKinds = lenormand ? ['reading', 'stock', 'lenormand'] : ['reading', 'stock']
-      const [dailyRows, readings, streak, journals, lenormandReadings] = await Promise.all([
+      const journalKinds = lenormand ? ['reading', 'stock', 'lenormand', 'thoth'] : ['reading', 'stock', 'thoth']
+      const [dailyRows, readings, streak, journals, lenormandReadings, thothReadings] = await Promise.all([
         DailyCard.find({ user: userId, date: { $gte: range.firstDay, $lt: range.nextFirstDay } }).lean(),
         Reading.find({ user: userId, createdAt: { $gte: range.start, $lt: range.end } })
           .sort({ createdAt: -1 })
@@ -231,6 +236,10 @@ function createDailyCardRouter({
               .select('question spreadName createdAt cards')
               .lean()
           : [],
+        ThothReading.find({ user: userId, createdAt: { $gte: range.start, $lt: range.end } })
+          .sort({ createdAt: -1 })
+          .select('question spreadName createdAt cards')
+          .lean(),
       ])
 
       const cardIds = [...new Set(dailyRows.map((row) => String(row.cardId)))]
@@ -250,7 +259,7 @@ function createDailyCardRouter({
         // detail：和 /daily-card/today 同一個格式（快照時沒有牌義文字）
         dayOf(row.date).dailyCard = { nameZh: card.nameZh, image: card.image || '', orientation: row.orientation, detail: dailyCardView(card, row.orientation, row.date) }
       }
-      // 塔羅與雷諾曼混在一起，依時間新到舊，每天最多 READINGS_PER_DAY 筆
+      // 塔羅、雷諾曼、托特混在一起，依時間新到舊，每天最多 READINGS_PER_DAY 筆
       const entries = [
         ...readings.map((reading) => ({
           id: String(reading._id),
@@ -268,6 +277,15 @@ function createDailyCardRouter({
           createdAt: new Date(reading.createdAt).toISOString(),
           // 雷諾曼沒有正逆位；大藍圖 36 張只列前 5 張
           cards: (reading.cards || []).slice(0, LENORMAND_PREVIEW_CARDS).map((id) => lenormandCardById.get(id)?.nameZh || ''),
+        })),
+        ...thothReadings.map((reading) => ({
+          id: String(reading._id),
+          deck: 'thoth',
+          question: reading.question || '',
+          spreadName: reading.spreadName || '',
+          createdAt: new Date(reading.createdAt).toISOString(),
+          // 托特沒有正逆位（受阻看元素尊貴，要重算才知道，月曆不算）；只列前 5 張
+          cards: (reading.cards || []).slice(0, THOTH_PREVIEW_CARDS).map((id) => thothCardById.get(id)?.nameZh || ''),
         })),
       ].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       for (const entry of entries) {

@@ -4,6 +4,7 @@
 const USER_DATA_MODELS = [
   'Reading',
   'LenormandReading',
+  'ThothReading',
   'MarketWatch',
   'MarketWatchGroup',
   'MarketAlert',

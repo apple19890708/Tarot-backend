@@ -1,11 +1,12 @@
 // 占卜日記 API（v26 計畫 2、2-2）。全部要登入，只看得到、只改得到自己的：
-//   GET    /journal?target=reading:<id> | lenormand:<id> | stock:<市場>:<代號>  這個對象的日記（依日期排的時間軸）
+//   GET    /journal?target=reading:<id> | lenormand:<id> | thoth:<id> | stock:<市場>:<代號>  這個對象的日記（依日期排的時間軸）
 // 每日一牌的日記（daily:<日期>）2026-11-20 使用者決定拿掉：不再接受，月曆也不列（資料表的 enum 留著，舊資料讀得出來）
 // 股票日記一檔一本（stock:tw:0050）；每篇可帶 stock（記錄股票的欄位），只有股票日記收
 //   POST   /journal                                          新增一篇 { target, title?, content, outcome?, entryDate?, stock? }
 //   PUT    /journal/:id                                      修改 { title?, content?, outcome?, entryDate?, stock? }
 //   DELETE /journal/:id
 // 雷諾曼紀錄（v27）：target 是 lenormand:<紀錄 id>；列表、新增、修改要雷諾曼權限（403），刪除自己的日記不檢查
+// 托特紀錄（v30）：target 是 thoth:<紀錄 id>；托特開放給所有登入會員（D2），不另外檢查權限
 // 日記內容不送給 AI（v26 不做的事）。依賴可以注入，測試不必連資料庫
 const express = require('express')
 const mongoose = require('mongoose')
@@ -16,6 +17,7 @@ const ReadingModel = require('../models/Reading')
 const MarketAnalysisModel = require('../models/MarketAnalysis')
 const MarketWatchModel = require('../models/MarketWatch')
 const LenormandReadingModel = require('../models/LenormandReading')
+const ThothReadingModel = require('../models/ThothReading')
 const { userCanUseLenormand, LENORMAND_DENIED } = require('../middleware/auth')
 const { OUTCOMES, TITLE_MAX } = JournalEntryModel
 const { validateJournalContent, summaryOf } = require('../services/journalContent')
@@ -47,7 +49,7 @@ function parseTarget(value) {
   if (index < 0) return null
   const kind = value.slice(0, index)
   const rest = value.slice(index + 1)
-  if (kind === 'reading' || kind === 'lenormand') return /^[a-f0-9]{24}$/i.test(rest) ? { kind, id: rest.toLowerCase() } : null
+  if (kind === 'reading' || kind === 'lenormand' || kind === 'thoth') return /^[a-f0-9]{24}$/i.test(rest) ? { kind, id: rest.toLowerCase() } : null
   if (kind === 'stock') {
     const stock = parseStockKey(rest)
     return stock ? { kind, id: stock.key, stock } : null
@@ -115,6 +117,7 @@ function createJournalRouter({
   MarketAnalysis = MarketAnalysisModel,
   MarketWatch = MarketWatchModel,
   LenormandReading = LenormandReadingModel,
+  ThothReading = ThothReadingModel,
   now = () => new Date(),
   writeLimiter = defaultWriteLimiter(),
 }) {
@@ -124,6 +127,7 @@ function createJournalRouter({
   async function ownsTarget(userId, target) {
     if (target.kind === 'reading') return Boolean(await Reading.findOne({ _id: target.id, user: userId }).select('_id').lean())
     if (target.kind === 'lenormand') return Boolean(await LenormandReading.findOne({ _id: target.id, user: userId }).select('_id').lean())
+    if (target.kind === 'thoth') return Boolean(await ThothReading.findOne({ _id: target.id, user: userId }).select('_id').lean())
     const [analyses, watches] = await Promise.all([
       findForStock(MarketAnalysis, userId, target.stock),
       findForStock(MarketWatch, userId, target.stock),
