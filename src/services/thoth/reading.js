@@ -10,8 +10,8 @@ const { shuffle } = require('../lenormand/reading')
 const { analyzeThoth } = require('./engine')
 const { formatThoth } = require('./formatter')
 
-// 這一版開放的牌陣（生命之樹、黃道十二宮在階段 6 加入）
-const OPEN_SPREADS = ['single', 'dignity-3', 'elements-5', 'celtic-cross']
+// 開放的牌陣（v30 3-6 的六種全部開放）
+const OPEN_SPREADS = ['single', 'dignity-3', 'elements-5', 'celtic-cross', 'tree-of-life', 'zodiac-12']
 // 問題類型沿用塔羅，不開放股市（3-7）
 const THOTH_DOMAINS = SELECTABLE_DOMAINS.filter((key) => !STOCK_ONLY_DOMAINS.includes(key))
 const DECAN_COUNT = 36

@@ -199,8 +199,8 @@ test('生命之樹：10 質點、22 路徑接在存在的質點上、三柱四�
   assert.deepEqual(tree.SEPHIROTH.filter((s) => s.pillar === 'severity').map((s) => s.number), [3, 5, 8])
 })
 
-test('牌陣：四種、每個位置有格子、relations 指向存在的位置、凱爾特十字沿用塔羅', () => {
-  assert.deepEqual(spreads.map((s) => s.key), ['single', 'dignity-3', 'elements-5', 'celtic-cross'])
+test('牌陣：六種、每個位置有格子、relations 指向存在的位置、凱爾特十字沿用塔羅', () => {
+  assert.deepEqual(spreads.map((s) => s.key), ['single', 'dignity-3', 'elements-5', 'celtic-cross', 'tree-of-life', 'zodiac-12'])
   for (const spread of spreads) {
     assert.equal(spread.positions.length, spread.cardCount, spread.key)
     const cells = new Set()
@@ -219,6 +219,49 @@ test('牌陣：四種、每個位置有格子、relations 指向存在的位置�
   assert.equal(celtic.relations.length, 7)
   assert.deepEqual(spreadByKey.get('elements-5').positions.slice(1).map((p) => p.element), ['air', 'fire', 'earth', 'water'])
   assert.equal(spreadByKey.get('single').companion.key, 'decan')
+  for (const spread of spreads) assert.ok(spread.drawModes.includes('auto') && spread.drawModes.includes('input'), spread.key)
+  assert.deepEqual(spreadByKey.get('zodiac-12').drawModes, ['auto', 'input'], '黃道十二宮不提供扇形（3-6）')
+})
+
+test('生命之樹牌陣：位置照質點順序、格子和樹圖一致、relations 就是 22 條路徑', () => {
+  const spread = spreadByKey.get('tree-of-life')
+  assert.deepEqual(spread.positions.map((p) => p.sephirah), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  assert.deepEqual(spread.positions.map((p) => p.label), ['源頭', '動力', '成形', '擴張', '削減', '核心', '渴望', '思考', '潛意識', '結果'])
+  for (const p of spread.positions) {
+    const s = tree.sephirahByNumber[p.sephirah]
+    assert.deepEqual(p.layout, { col: s.layout.x + 1, row: s.layout.y + 1 }, p.key)
+    assert.equal(p.key, s.key)
+  }
+  // Chokmah 在右、Binah 在左（3-6）
+  assert.equal(spread.positions[1].layout.col, 3)
+  assert.equal(spread.positions[2].layout.col, 1)
+  assert.equal(spread.relations.length, 22)
+  for (const r of spread.relations) assert.ok(tree.pathBetween(r.from + 1, r.to + 1), `${r.from}-${r.to}`)
+  const heaviest = spread.positions.reduce((a, b) => (b.weight > a.weight ? b : a))
+  assert.equal(heaviest.key, 'tiphareth')
+})
+
+test('黃道十二宮牌陣：第 1 宮在左側中間、逆時針；自然星座牡羊到雙魚；對宮對稱於中心；中間 2×2 留給星空', () => {
+  const spread = spreadByKey.get('zodiac-12')
+  assert.deepEqual(spread.positions.map((p) => p.house), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+  assert.deepEqual(spread.positions.map((p) => p.sign), astro.SIGNS.map((s) => s.key))
+  assert.deepEqual(spread.positions[0].layout, { col: 1, row: 3 })
+  assert.deepEqual(spread.positions[3].layout, { col: 3, row: 4 }, '第 4 宮在下方')
+  assert.deepEqual(spread.positions[9].layout, { col: 2, row: 1 }, '第 10 宮在上方')
+  // 外圈 12 格，相鄰的宮格子也相鄰（含第 12 宮接回第 1 宮）
+  spread.positions.forEach((p, i) => {
+    const next = spread.positions[(i + 1) % 12].layout
+    assert.equal(Math.abs(p.layout.col - next.col) + Math.abs(p.layout.row - next.row), 1, `第 ${i + 1} 宮與下一宮不相鄰`)
+    assert.ok(p.layout.col === 1 || p.layout.col === 4 || p.layout.row === 1 || p.layout.row === 4, '要在外圈')
+    // 對宮：以中心點對稱
+    const opposite = spread.positions[(i + 6) % 12].layout
+    assert.deepEqual([p.layout.col + opposite.col, p.layout.row + opposite.row], [5, 5])
+  })
+  // 逆時針：第 1 宮往下走到第 2 宮
+  assert.ok(spread.positions[1].layout.row > spread.positions[0].layout.row)
+  assert.equal(spread.relations.filter((r) => r.kind === 'opposition').length, 6)
+  assert.equal(spread.relations.filter((r) => r.kind === 'dignity').length, 12)
+  assert.deepEqual(spread.centerPanel.layout, { col: 2, row: 2, colSpan: 2, rowSpan: 2 })
 })
 
 test('資料凍結：路由回傳的共用物件改不動', () => {
@@ -305,6 +348,6 @@ test('API 形狀：/cards 回 { cards, suits, astrology, tree }，/spreads 回 {
     assert.equal(body.tree.paths.length, 22)
     const spreadsBody = await (await fetch(`${base}/api/thoth/spreads`, bearer(member))).json()
     assert.deepEqual(Object.keys(spreadsBody), ['spreads'])
-    assert.equal(spreadsBody.spreads.length, 4)
+    assert.equal(spreadsBody.spreads.length, 6)
   })
 })

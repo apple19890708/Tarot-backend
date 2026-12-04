@@ -16,6 +16,7 @@ const { analyzeTree } = require('../src/services/thoth/rules/tree')
 const { analyzeCourts } = require('../src/services/thoth/rules/courts')
 const { analyzeSky } = require('../src/services/thoth/rules/sky')
 const { analyzeBirth } = require('../src/services/thoth/rules/birth')
+const { analyzeSpreadRules } = require('../src/services/thoth/rules/spreadRules')
 const { resolveQuestion } = require('../src/services/thoth/engine')
 const { validateBirth, validateCommon, buildThothReading, drawCardIds } = require('../src/services/thoth/reading')
 const { signToken } = require('../src/lib/jwt')
@@ -299,6 +300,70 @@ test('T8 本命旬：旬牌、星座大牌、宮廷牌、象限（最低）；�
   assert.equal(analyzeBirth({ items, birth: null }), null)
 })
 
+// ---- T9 牌陣專屬 ----
+
+const TREE_ORDER = ['kether', 'chokmah', 'binah', 'chesed', 'geburah', 'tiphareth', 'netzach', 'hod', 'yesod', 'malkuth']
+
+test('T9 生命之樹：小牌的質點＝位置是回到本位；行星大牌落在自己天體的質點也算；大牌路徑一端接在位置上是路過', () => {
+  const spread = spreadByKey.get('tree-of-life')
+  // 位置：Kether 愚者（第 11 路徑 1—2：路過）、Chokmah 權杖二（本位）、Binah 宇宙（土星＝Binah：本位；第 32 路徑 9—10，不路過）、
+  // Chesed 聖杯三（不是本位）、Geburah 高塔（火星＝Geburah：本位；第 27 路徑 7—8，不路過）、
+  // Yesod 太陽（第 30 路徑 8—9：從終點那一端路過；太陽不是 Yesod 的天體）、其餘不相干
+  const slugs = ['fool', 'wands-02', 'universe', 'cups-03', 'tower', 'swords-09', 'disks-05', 'cups-02', 'sun', 'disks-10']
+  const items = itemsOf('tree-of-life', slugs)
+  assert.deepEqual(spread.positions.map((p) => p.key), TREE_ORDER)
+  const result = analyzeSpreadRules({ items, spread, dignity: null })
+  assert.equal(result.kind, 'tree-of-life')
+  assert.deepEqual(result.home, [
+    { index: 1, sephirah: 2, via: 'sephirah' },
+    { index: 2, sephirah: 3, via: 'planet' },
+    { index: 4, sephirah: 5, via: 'planet' },
+    { index: 9, sephirah: 10, via: 'sephirah' },
+  ])
+  assert.deepEqual(result.passing, [
+    { index: 0, sephirah: 1, path: 11, otherEnd: 2 },
+    { index: 8, sephirah: 9, path: 30, otherEnd: 8 },
+  ])
+})
+
+test('T9 黃道十二宮：牌的星座＝宮的自然星座是入廟；行星大牌守護宮的星座；牌的星座在對面那一宮是對宮', () => {
+  const spread = spreadByKey.get('zodiac-12')
+  // 第 1 宮（牡羊）皇帝：入廟；第 2 宮（金牛）高塔：火星不守護金牛；第 7 宮（天秤）權杖二（牡羊）：對宮；
+  // 第 8 宮（天蠍）高塔不能重複，用宇宙：土星不守護天蠍；第 10 宮（摩羯）宇宙已用，換第 11 宮（水瓶）宇宙：土星守護水瓶
+  const slugs = ['emperor', 'tower', 'cups-02', 'swords-03', 'cups-04', 'swords-05', 'wands-02', 'magus', 'swords-06', 'disks-06', 'universe', 'disks-07']
+  const result = analyzeSpreadRules({ items: itemsOf('zodiac-12', slugs), spread, dignity: null })
+  assert.deepEqual(result.home, [{ index: 0, house: 1, sign: 'aries' }])
+  assert.deepEqual(result.ruler, [{ index: 10, house: 11, planet: 'saturn', sign: 'aquarius' }])
+  assert.deepEqual(result.opposite.map((o) => [o.index, o.house, o.sign]), [[6, 7, 'aries']])
+  // 行星牌、王牌沒有星座，不會入廟也不會在對宮
+  assert.ok(!result.home.some((h) => h.index === 1 || h.index === 7))
+})
+
+test('T9 凱爾特十字：7 組關係各附元素尊貴；其他牌陣沒有 T9', () => {
+  const spread = spreadByKey.get('celtic-cross')
+  const slugs = ['wands-02', 'cups-02', 'swords-02', 'disks-02', 'wands-03', 'cups-03', 'swords-03', 'disks-03', 'wands-04', 'cups-04']
+  const items = itemsOf('celtic-cross', slugs)
+  const dignity = analyzeDignity({ items, spread })
+  const result = analyzeSpreadRules({ items, spread, dignity })
+  assert.equal(result.pairs.length, 7)
+  assert.deepEqual(result.pairs[0], { from: 0, to: 1, kind: 'crossing', relation: 'contrary' })
+  assert.equal(analyzeSpreadRules({ items: itemsOf('dignity-3', ['emperor', 'tower', 'fool']), spread: spreadByKey.get('dignity-3'), dignity }), null)
+})
+
+test('文字：生命之樹、黃道十二宮的尊貴段落只逐張寫主牌、受阻、調停，其餘只列張數', () => {
+  const sky = fakeSky(QUIET)
+  const spread = spreadByKey.get('zodiac-12')
+  const cardIds = ['emperor', 'tower', 'cups-02', 'swords-03', 'cups-04', 'swords-05', 'wands-02', 'magus', 'swords-06', 'disks-06', 'universe', 'disks-07'].map((s) => cardBySlug.get(s).id)
+  const out = buildThothReading({ mode: 'manual', spread, question: '', domain: null, birth: null, cardIds, sky })
+  const section = out.text.sections.find((s) => s.key === 'dignity')
+  const judged = out.analysis.dignity.cards.filter((c) => c.judged)
+  assert.equal(judged.length, 12)
+  const expected = judged.filter((c) => c.index === 0 || c.state === 'blocked' || c.state === 'mediator').length
+  assert.equal(section.lines.length, expected + 1)
+  assert.match(section.lines.at(-1), /^其餘：/)
+  assert.ok(out.text.sections.some((s) => s.key === 'spread' && s.title === '牌陣：黃道十二宮'))
+})
+
 // ---- 問題類型 ----
 
 test('問題類型：有選用選的、沒選看關鍵詞；工作與學業看事業牌義，決策與沒判斷出來看核心', () => {
@@ -348,7 +413,7 @@ test('驗證：牌陣要開放、問題類型不開放股市、問題長度沿�
 
 // ---- 文字 ----
 
-test('文字：隨機抽 400 次，每段都有內容；不寫正逆位與偉特名稱；受阻的牌都有提到', () => {
+test('文字：隨機抽 600 次（六種牌陣），每段都有內容；不寫正逆位與偉特名稱；受阻的牌都有提到', () => {
   let seed = 7
   const rng = (max) => {
     seed = (seed * 1103515245 + 12345) % 2147483648
@@ -356,8 +421,8 @@ test('文字：隨機抽 400 次，每段都有內容；不寫正逆位與偉特
   }
   const RWS = ['正位', '逆位', '「正義」', '「節制」', '「審判」', '「世界」', '侍者', '國王', '錢幣', '命運之輪', '死神']
   const skies = ['2026-01-15', '2026-04-20', '2026-07-27', '2026-10-05'].map((d) => computeSky(new Date(`${d}T04:00:00Z`)))
-  for (let n = 0; n < 400; n += 1) {
-    const spread = spreadByKey.get(['single', 'dignity-3', 'elements-5', 'celtic-cross'][n % 4])
+  for (let n = 0; n < 600; n += 1) {
+    const spread = spreadByKey.get(['single', 'dignity-3', 'elements-5', 'celtic-cross', 'tree-of-life', 'zodiac-12'][n % 6])
     const out = buildThothReading({
       mode: 'draw',
       spread,
@@ -468,7 +533,7 @@ test('API：輸入錯誤一律 400（牌號、張數、重複、本命旬、問�
       ['/readings/manual', { spreadKey: 'dignity-3', cards: [1, 2, '3'] }],
       ['/readings/manual', { spreadKey: 'dignity-3', cards: 'x' }],
       ['/readings/manual', { spreadKey: 'dignity-3' }],
-      ['/readings/draw', { spreadKey: 'tree-of-life' }],
+      ['/readings/draw', { spreadKey: 'zodiac-13' }],
       ['/readings/draw', {}],
       ['/readings/draw', { spreadKey: 'single', domain: 'stock' }],
       ['/readings/draw', { spreadKey: 'single', birthDecan: 36 }],

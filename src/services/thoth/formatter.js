@@ -5,16 +5,21 @@ const { ELEMENTS, PLANETS, signByKey, MODALITIES } = require('../../data/thoth/a
 const { sephirahByNumber, PILLARS, TIERS, WORLDS } = require('../../data/thoth/treeOfLife')
 const { PLANET_FORCES, SIGN_FORCES } = require('../../data/thoth/ruleConfig')
 const { cardBySlug } = require('../../data/thoth/cards')
+const { RELATION_KINDS } = require('../../data/relationKinds')
 
 const STATE_LABELS = { well: '發揮得好', blocked: '受阻', mixed: '拉扯', mediator: '調停', neutral: '中性' }
 const RELATION_LABELS = { same: '同類', friendly: '互助', neutral: '中性', contrary: '相剋' }
 const STATE_LINES = {
   well: '旁邊的牌元素互助，這張牌的力量順利發揮。',
   blocked: '旁邊的牌元素相剋，這張牌的力量卡住或走偏，牌義改看「受阻」的說法。',
-  mixed: '一邊互助、一邊相剋，這張牌在兩股力量之間拉扯。',
-  mediator: '兩旁的牌彼此相剋，卻都和它互助，它是調和兩邊的關鍵。',
+  mixed: '旁邊的牌有的互助、有的相剋，這張牌在兩股力量之間拉扯。',
+  mediator: '旁邊的牌彼此相剋，這張牌和它們都不衝突，是調和兩邊的關鍵。',
   neutral: '旁邊的牌元素中性，不加強也不削弱。',
 }
+// 元素尊貴段落最多逐張寫幾張、逐組寫幾組關係
+const DIGNITY_LIST_MAX = 4
+const CONNECTED_LIST_MAX = 2
+const PAIR_EFFECT = { same: '元素同類，彼此加強', friendly: '元素互助，彼此加強', neutral: '元素中性，各自發揮', contrary: '元素相剋，彼此削弱' }
 const PLANET_NEUTRAL_LINE = '行星牌在元素尊貴裡當中性，它的影響看「行星與星座」。'
 const ELEMENT_THEMES = { fire: '意志與行動', water: '情感與關係', air: '思考與溝通', earth: '現實與資源' }
 const RETROGRADE_LINE = '逆行讀成這股力量偏向回頭、重新檢視，不是壞事。'
@@ -51,12 +56,27 @@ function dignitySection(analysis, items) {
     )
     return { key: 'dignity', title: '元素尊貴', lines }
   }
-  for (const c of dignity.cards.filter((x) => x.judged)) {
+  const judgedCards = dignity.cards.filter((x) => x.judged)
+  // 判斷的牌很多時（生命之樹 10 張、黃道十二宮 12 張）只寫主牌、受阻與調停，其餘只列張數
+  const focus = focusIndex(items)
+  const listed = judgedCards.length > DIGNITY_LIST_MAX
+    ? judgedCards.filter((c) => c.index === focus || c.state === 'blocked' || c.state === 'mediator')
+    : judgedCards
+  for (const c of listed) {
     const item = items[c.index]
     lines.push(`${labelOf(item)}${nameOf(items, c.index)}${STATE_LABELS[c.state]}：${stateLine(item, c.state)}`)
   }
-  // 只和一張牌相鄰的位置不判斷整張牌，列出有加強或削弱的那幾組
-  const judged = new Set(dignity.cards.filter((x) => x.judged).map((x) => x.index))
+  const rest = judgedCards.filter((c) => !listed.includes(c))
+  if (rest.length) {
+    const counts = Object.keys(STATE_LABELS)
+      .map((state) => [state, rest.filter((c) => c.state === state).length])
+      .filter(([, n]) => n > 0)
+      .map(([state, n]) => `${STATE_LABELS[state]} ${n} 張`)
+    lines.push(`其餘：${counts.join('、')}。`)
+  }
+  // 只和一張牌相鄰的位置不判斷整張牌，列出有加強或削弱的那幾組（關係多的牌陣由 T9 或略過）
+  if (dignity.pairs.length > DIGNITY_LIST_MAX) return { key: 'dignity', title: '元素尊貴', lines }
+  const judged = new Set(judgedCards.map((x) => x.index))
   for (const pair of dignity.pairs) {
     if (judged.has(pair.from) && judged.has(pair.to)) continue
     if (pair.relation === 'neutral') continue
@@ -119,9 +139,12 @@ function treeSection(analysis, items) {
   if (t.dominantPillar) lines.push(`小牌集中在${PILLARS[t.dominantPillar].zh}：偏向${PILLARS[t.dominantPillar].theme}。`)
   if (t.dominantTier) lines.push(`小牌集中在${TIERS[t.dominantTier].zh}：重點在${TIERS[t.dominantTier].theme}。`)
   if (t.dominantWorld) lines.push(`花色集中在${WORLDS[t.dominantWorld].zh}：重點在${WORLDS[t.dominantWorld].theme}。`)
-  for (const p of t.paths.filter((x) => x.connected)) {
+  // 連通在十張以上的牌陣常出現（凱爾特十字約一半、黃道十二宮七成），文字最多寫 CONNECTED_LIST_MAX 條，其餘在樹圖上標
+  const connected = t.paths.filter((x) => x.connected)
+  for (const p of connected.slice(0, CONNECTED_LIST_MAX)) {
     lines.push(`${nameOf(items, p.index)}連通：它連接的${sephirahLabel(p.from)}和${sephirahLabel(p.to)}都有牌，這股力量有實際的著力點。`)
   }
+  if (connected.length > CONNECTED_LIST_MAX) lines.push(`另有 ${connected.length - CONNECTED_LIST_MAX} 張大牌連通，標在樹圖上。`)
   for (const chain of t.chains) {
     lines.push(`${namesOf(items, chain.indexes)}在樹上首尾相接，連成一條線，經過${chain.sephiroth.map((n) => sephirahByNumber[n].name).join('、')}。`)
   }
@@ -177,6 +200,37 @@ function birthSection(analysis, items) {
   return { key: 'birth', title: '本命旬', lines }
 }
 
+// T9 牌陣專屬
+function spreadSection(analysis, items) {
+  const t = analysis.spread
+  if (!t) return null
+  const lines = []
+  const at = (index) => `${labelOf(items[index])}${nameOf(items, index)}`
+  if (t.kind === 'tree-of-life') {
+    for (const h of t.home) {
+      const why = h.via === 'planet'
+        ? `它的${planetZh(items[h.index].card.astrology.planet)}正是 ${sephirahByNumber[h.sephirah].name} 的天體`
+        : `它本來就屬於 ${sephirahByNumber[h.sephirah].name}`
+      lines.push(`${at(h.index)}回到本位：${why}，在這個位置力量最直接。`)
+    }
+    for (const p of t.passing) {
+      lines.push(`${at(p.index)}路過：它的第 ${p.path} 路徑一端就接在這裡，把這個位置和 ${sephirahLabel(p.otherEnd)}連起來。`)
+    }
+    return { key: 'spread', title: '牌陣：生命之樹', lines }
+  }
+  if (t.kind === 'zodiac-12') {
+    for (const h of t.home) lines.push(`${at(h.index)}入廟：${signZh(h.sign)}正是第 ${h.house} 宮的自然星座，這張牌在這裡最能發揮。`)
+    for (const r of t.ruler) lines.push(`${at(r.index)}的${planetZh(r.planet)}守護第 ${r.house} 宮的${signZh(r.sign)}：這股力量在這一宮有主場的優勢。`)
+    for (const o of t.opposite) lines.push(`${at(o.index)}落在對宮的星座（${signZh(o.sign)}）：它從相反的方向拉扯這一宮的主題。`)
+    return { key: 'spread', title: '牌陣：黃道十二宮', lines }
+  }
+  for (const pair of t.pairs) {
+    const kind = RELATION_KINDS[pair.kind]
+    lines.push(`${kind.frame(at(pair.from), at(pair.to))}：${PAIR_EFFECT[pair.relation]}。`)
+  }
+  return { key: 'spread', title: '牌陣關係', lines }
+}
+
 // 主牌：權重最高的位置（單張就是那一張）
 function focusIndex(items) {
   let best = 0
@@ -218,6 +272,7 @@ function formatThoth(analysis, items, companion = null) {
   ].join('、')
   const sections = [
     dignitySection(analysis, items),
+    spreadSection(analysis, items),
     elementsSection(analysis, items),
     astrologySection(analysis, items),
     aspectsSection(analysis),
