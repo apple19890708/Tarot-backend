@@ -18,7 +18,8 @@ const { COMBOS } = require(path.join(__dirname, '..', 'pairs', domain, `${suit}.
 const segment = (s) => COMBOS.filter((r) => r[0] === s && (suit === 'major' || MAJORS.includes(r[0]) !== MAJORS.includes(r[1])))
 const split = (t) => {
   const i = t.indexOf('。') + 1
-  const j = t.indexOf('。', i) + 1
+  // 格言可能以「？」「！」結尾（2026-12-04 曾因只認「。」而把後面的機制句一起換掉）
+  const j = t.slice(i).search(/[。？！]/) + i + 1
   return [t.slice(0, i), t.slice(i, j), t.slice(j)]
 }
 
@@ -37,7 +38,7 @@ if (arg === '--show') {
     return [from, to, texts.map((t, k) => {
       const m = maxims[to][k]
       if (m == null) return t
-      if (!m.endsWith('。') || m.split('。').length !== 2) throw new Error(`${to} ${k}：格言要剛好一句、以句號結尾`)
+      if (!/[。？！]$/.test(m) || m.split(/[。？！]/).length !== 2) throw new Error(`${to} ${k}：格言要剛好一句、以句號結尾`)
       const [h, , rest] = split(t)
       n++
       return h + m + rest
