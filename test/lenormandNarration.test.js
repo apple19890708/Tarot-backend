@@ -357,6 +357,7 @@ function fakeReadings(record) {
   const same = (filter) =>
     String(filter._id) === String(record._id) &&
     String(filter.user) === String(record.user) &&
+    filter.question === (record.question || '') &&
     filter.spreadKey === record.spreadKey &&
     filter.significator === (record.significator ?? null) &&
     filter.domain === (record.domain ?? null) &&
@@ -371,8 +372,8 @@ function fakeReadings(record) {
   }
 }
 
-test('帶 readingId：牌、牌陣、代表牌、問題類型一致才存回，連同檢查結果；別人的、不一致、格式不對都不存', async () => {
-  const record = new LenormandReading({ user: OWNER, spreadKey: 'theme-3', significator: 29, cards: [28, 24, 29] })
+test('帶 readingId：問題、牌、牌陣、代表牌、問題類型一致才存回，連同檢查結果；別人的、不一致的不存；格式不對在呼叫 AI 前就 400', async () => {
+  const record = new LenormandReading({ user: OWNER, question: '他喜歡我嗎', spreadKey: 'theme-3', significator: 29, cards: [28, 24, 29] })
   const readings = fakeReadings(record)
   await withServer(narrateApp({ readings }), async (url) => {
     const ok = await events(await fetch(url, post({ ...BODY, readingId: String(record._id) })))
@@ -384,14 +385,17 @@ test('帶 readingId：牌、牌陣、代表牌、問題類型一致才存回，�
     // 問題類型不同，關鍵牌就不同
     const otherDomain = await events(await fetch(url, post({ ...BODY, domain: 'work', readingId: String(record._id) })))
     assert.equal(otherDomain.at(-1).saved, false)
+    // 問題不同（沒選類型時由問題決定關鍵牌）
+    const otherQuestion = await events(await fetch(url, post({ ...BODY, question: '工作順利嗎', readingId: String(record._id) })))
+    assert.equal(otherQuestion.at(-1).saved, false)
     const notMine = await events(await fetch(url, post({ ...BODY, readingId: 'aaaaaaaaaaaaaaaaaaaaaaaa' })))
     assert.equal(notMine.at(-1).saved, false)
-    const bad = await events(await fetch(url, post({ ...BODY, readingId: 'abc' })))
-    assert.equal(bad.at(-1).saved, false)
+    // 格式不對：呼叫 AI 前就 400，不花次數
+    assert.equal((await fetch(url, post({ ...BODY, readingId: 'abc' }))).status, 400)
   })
   assert.equal(readings.updates.length, 1)
   const [filter, update] = readings.updates[0]
-  assert.deepEqual(filter, { _id: String(record._id), user: OWNER, spreadKey: 'theme-3', significator: 29, domain: null, cards: [28, 24, 29] })
+  assert.deepEqual(filter, { _id: String(record._id), user: OWNER, question: '他喜歡我嗎', spreadKey: 'theme-3', significator: 29, domain: null, cards: [28, 24, 29] })
   assert.equal(update.$set.narration.text, '愛心被淑女看著。')
   assert.equal(update.$set.narration.model, 'fake-model')
   assert.deepEqual(update.$set.narration.checks, [])

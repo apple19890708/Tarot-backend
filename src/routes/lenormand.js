@@ -45,6 +45,7 @@ const PAGE_SIZE_MAX = 50
 const NOT_FOUND = '找不到這筆紀錄。'
 // 只收 24 碼 hex：isValidObjectId 連 12 個字元的字串都放行，日記的 targetId 會對不上（同塔羅 api-reviewer 2026-11-20）
 const isRecordId = (id) => typeof id === 'string' && /^[a-f0-9]{24}$/i.test(id)
+const hasReadingId = (id) => id !== undefined && id !== null && id !== ''
 
 // rng：洗牌用的亂數（rng(max) → 0～max-1），測試可以注入
 // LenormandReading、JournalEntry 可以注入，測試不必連資料庫；ensureDatabase 只有紀錄端點用（抽牌不用資料庫）
@@ -158,15 +159,16 @@ function createLenormandRouter({
 
   // ---- AI 解讀（階段 7，3-14）----
 
-  // 完整產生的解讀存回使用者自己的那筆紀錄；牌陣、牌號（順序也要一樣）、代表牌、問題類型都要一致，
-  // 否則紀錄會配上別次的解讀（問題類型決定關鍵牌，api-reviewer 2026-11-25）。比對條件全放在 updateOne 的 filter，一次完成
+  // 完整產生的解讀存回使用者自己的那筆紀錄；問題、牌陣、牌號（順序也要一樣）、代表牌、問題類型都要一致，
+  // 否則紀錄會配上別次的解讀（問題類型決定關鍵牌，api-reviewer 2026-11-25；沒選類型時由問題文字決定，所以問題也要比，2026-12-04 托特審查時一起補）。
+  // 比對條件全放在 updateOne 的 filter，一次完成。readingId 的格式在呼叫 AI 前就檢查過了
   // 回傳 null（沒帶 readingId）、true（已存）、false（沒存成）
-  async function saveNarration({ readingId, userId, spread, cardIds, significator, domain, text, model, checks }) {
-    if (readingId === undefined || readingId === null || readingId === '') return null
-    if (!isRecordId(readingId) || !text) return false
+  async function saveNarration({ readingId, userId, question, spread, cardIds, significator, domain, text, model, checks }) {
+    if (!hasReadingId(readingId)) return null
+    if (!text) return false
     try {
       const result = await LenormandReading.updateOne(
-        { _id: readingId, user: userId, spreadKey: spread.key, significator: significator ?? null, domain: domain ?? null, cards: cardIds },
+        { _id: readingId, user: userId, question, spreadKey: spread.key, significator: significator ?? null, domain: domain ?? null, cards: cardIds },
         { $set: { narration: { text, model: model || '', createdAt: new Date(), checks } } },
       )
       return (result?.matchedCount ?? 0) > 0
@@ -198,6 +200,11 @@ function createLenormandRouter({
       const { cardIds, error } = validateCardIds(body.cards, common.spread)
       if (error) {
         res.status(400).json({ message: error })
+        return
+      }
+      // readingId 格式不對：寫完才發現存不回去會白花次數，呼叫 AI 前就擋（2026-12-04 托特審查時一起補）
+      if (hasReadingId(body.readingId) && !isRecordId(body.readingId)) {
+        res.status(400).json({ message: 'readingId 格式不正確。' })
         return
       }
       // 依牌號重算，不使用前端傳來的分析
@@ -238,6 +245,7 @@ function createLenormandRouter({
             const saved = await saveNarration({
               readingId: body.readingId,
               userId,
+              question: common.question,
               spread: common.spread,
               cardIds,
               significator: common.significator,

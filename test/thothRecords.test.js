@@ -213,8 +213,9 @@ test('保存的驗證：和 manual 相同（牌號、張數、問題、類型、
     assert.equal((await post({ ...ok, at: '2026-12-04T04:07:00Z' })).status, 201, '時鐘差 5 分鐘內可以')
     assert.equal((await post({ ...ok, at: '2026-11-27T04:04:00+00:00' })).status, 201, '7 天內可以')
     assert.equal((await post({ ...ok, at: null, mode: null })).status, 201, 'null 當成沒送')
-    // AI 解讀階段 8 才接：送了也不存
-    assert.equal((await post({ ...ok, narration: { text: '解讀', model: 'm' } })).status, 201)
+    // 先解讀、後保存（階段 8）：文字照存，checks 由後端算（「逆位」→ orientation），前端送的 checks 不收
+    assert.equal((await post({ ...ok, narration: { text: 'x'.repeat(20001) } })).status, 400)
+    assert.equal((await post({ ...ok, narration: { text: '聖杯五逆位，今日旬牌也提醒你', model: 'm', checks: ['fake'] } })).status, 201)
   })
   assert.deepEqual(
     readings.rows.map((doc) => doc.skyAt.toISOString()),
@@ -224,7 +225,11 @@ test('保存的驗證：和 manual 相同（牌號、張數、問題、類型、
     readings.rows.map((doc) => doc.mode),
     ['manual', 'manual', 'manual', 'manual'],
   )
-  assert.ok(readings.rows.every((doc) => doc.narration === null))
+  assert.ok(readings.rows.slice(0, 3).every((doc) => doc.narration === null))
+  const withAi = readings.rows[3].narration
+  assert.equal(withAi.text, '聖杯五逆位，今日旬牌也提醒你')
+  assert.equal(withAi.model, 'm')
+  assert.deepEqual([...withAi.checks], ['orientation'])
 })
 
 test('只看得到、刪得到自己的；id 格式不對一律 404；沒登入 401', async () => {

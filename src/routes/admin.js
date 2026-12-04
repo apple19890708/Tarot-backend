@@ -158,7 +158,7 @@ function createAdminRouter({ ensureDatabase, requireAdmin, models = DEFAULT_MODE
       const today = startOfTaipeiDay(nowMs)
       const since30 = new Date(nowMs - INACTIVE_DAYS * DAY_MS)
       const count = (Model, where) => (Model ? Model.countDocuments(where) : Promise.resolve(null))
-      const [readings, readings30, stockAiToday, newsAiToday, tarotAiToday, followUpAiToday, lenormandAiToday, stockAnalyses, newsAnalyses, watches, activeAlerts, pushDevices, logs] =
+      const [readings, readings30, stockAiToday, newsAiToday, tarotAiToday, followUpAiToday, lenormandAiToday, thothAiToday, stockAnalyses, newsAnalyses, watches, activeAlerts, pushDevices, logs] =
         await Promise.all([
           count(models.Reading, { user: id }),
           count(models.Reading, { user: id, createdAt: { $gte: since30 } }),
@@ -167,6 +167,7 @@ function createAdminRouter({ ensureDatabase, requireAdmin, models = DEFAULT_MODE
           count(models.MarketAiUsage, { user: id, kind: 'tarot', createdAt: { $gte: today } }),
           count(models.MarketAiUsage, { user: id, kind: 'followUp', createdAt: { $gte: today } }),
           count(models.MarketAiUsage, { user: id, kind: 'lenormand', createdAt: { $gte: today } }),
+          count(models.MarketAiUsage, { user: id, kind: 'thoth', createdAt: { $gte: today } }),
           count(models.MarketAnalysis, { user: id }),
           count(models.FinanceNewsAnalysis, { user: id }),
           count(models.MarketWatch, { user: id }),
@@ -193,6 +194,9 @@ function createAdminRouter({ ensureDatabase, requireAdmin, models = DEFAULT_MODE
             // 雷諾曼 AI 解讀（v27 階段 7）
             lenormandToday: lenormandAiToday,
             lenormandLimit: user.role === 'admin' ? null : TAROT_AI_DAILY_LIMITS.lenormand,
+            // 托特 AI 解讀（v30 階段 8）
+            thothToday: thothAiToday,
+            thothLimit: user.role === 'admin' ? null : TAROT_AI_DAILY_LIMITS.thoth,
             stockAnalyses,
             newsAnalyses,
           },
