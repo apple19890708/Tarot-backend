@@ -1,6 +1,7 @@
 // 雷諾曼的中性文字（v27，詳見 doc/v27-lenormand-plan.md 3-12）：把 engine 的結構化結果組成段落。
 // 只描述牌面，不下「一定會」的結論；語氣和塔羅的 analysisFormatter 一致。
 const { playingCardGuide } = require('../../data/lenormand/playingCards')
+const { PAUSE_THEME_CARDS } = require('../../data/lenormand/ruleConfig')
 
 const LEAN_LABELS = {
   positive: '偏順利',
@@ -15,6 +16,10 @@ const THEME_EFFECT_LINES = {
   mixed: '形容它的牌一吉一凶，主題同時有順與不順的一面。',
   neutral: '形容它的牌偏中性，重點在牌義本身怎麼搭配。',
 }
+// 是非題遇到「要停下來」的主題牌時，兩旁偏吉最容易被讀成「可以」，要講清楚它們只是形容
+const PAUSE_BRIGHTENED_LINE = '兩旁的牌偏吉，代表感覺不錯，但它們只是在形容，不會改變主題本身的意思。'
+const themeEffectLine = (theme, answer) =>
+  answer?.kind === 'pause' && theme.effect === 'brightened' ? PAUSE_BRIGHTENED_LINE : THEME_EFFECT_LINES[theme.effect]
 const SUIT_INFO = Object.fromEntries(playingCardGuide.suits.map((suit) => [suit.suit, suit]))
 const DIRECTION = { left: '左', right: '右' }
 // 人物牌當形容詞時不用關鍵詞（「男問卜者」讀起來不通），改說「和這個人有關」；句子裡改用牌名
@@ -42,7 +47,7 @@ function pairsSection(analysis, items, spread) {
   const lines = []
   if (spread.key === 'grand-tableau' && pairs.length) lines.push('只讀代表牌與關鍵牌的左右相鄰（左邊是過去、右邊是未來）：')
   if (theme) {
-    lines.push(`主題牌是${quote(nameOf(items, theme.index))}，由${namesOf(items, theme.modifierIndexes)}來形容。${THEME_EFFECT_LINES[theme.effect]}`)
+    lines.push(`主題牌是${quote(nameOf(items, theme.index))}，由${namesOf(items, theme.modifierIndexes)}來形容。${themeEffectLine(theme, analysis.answer)}`)
   }
   if (spread.key === 'nine-box') {
     const groups = new Map()
@@ -251,8 +256,28 @@ function mirrorsSection(tableau, items) {
   return { key: 'mirrors', title: '鏡射', lines }
 }
 
+// 主題牌陣：先講主題牌本身是什麼，再講兩旁的牌把它形容成什麼樣子（2026-12-04，原本只講吉凶張數）
+function themeLeadLines(analysis, items) {
+  const { theme } = analysis.pairs
+  const { answer } = analysis
+  const card = items[theme.index].card
+  const lines = []
+  if (answer?.kind === 'pause') {
+    const { reason, advice } = PAUSE_THEME_CARDS[answer.cardId]
+    lines.push(`這是是非題，但主題牌${quote(card.nameZh)}代表${reason}，答案偏向${quote(advice)}，不是直接放行。`)
+    lines.push(themeEffectLine(theme, answer))
+    lines.push(`牌性上${LEAN_LABELS[analysis.tone.lean]}，但這題要以主題牌為準。`)
+    return lines
+  }
+  lines.push(`這件事的核心是主題牌${quote(card.nameZh)}（${card.keywords.slice(0, 3).join('、')}）。`)
+  lines.push(THEME_EFFECT_LINES[theme.effect])
+  lines.push(`整體${LEAN_LABELS[analysis.tone.lean]}。`)
+  return lines
+}
+
 function buildGuidance(analysis, items) {
-  const parts = [`${analysis.tone.scope === 'near' ? '中心周圍' : '整體'}${LEAN_LABELS[analysis.tone.lean]}。`]
+  const themeLed = Boolean(analysis.pairs.theme)
+  const parts = themeLed ? themeLeadLines(analysis, items) : [`${analysis.tone.scope === 'near' ? '中心周圍' : '整體'}${LEAN_LABELS[analysis.tone.lean]}。`]
   if (analysis.tableau) parts.push(centerLine(analysis.tableau, items))
   const { domain } = analysis
   if (domain.key && domain.themeCardId) {
@@ -263,7 +288,6 @@ function buildGuidance(analysis, items) {
         : `這次問的是${domain.label}，關鍵牌沒有出現在牌面上，可以把重心放在牌與牌的組合。`,
     )
   }
-  if (analysis.pairs.theme) parts.push(THEME_EFFECT_LINES[analysis.pairs.theme.effect])
   const combo = analysis.combos[0]
   if (combo) parts.push(`最值得注意的組合是${quote(comboLink(combo, items))}：${combo.meaning}。`)
   if (analysis.gaze.couple) parts.push(COUPLE_LINES[analysis.gaze.couple.relation](items, analysis.gaze.couple))

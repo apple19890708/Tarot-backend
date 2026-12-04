@@ -9,6 +9,7 @@ const {
   QUANT,
 } = require('../data/ruleConfig')
 const { RELATION_KINDS, DEFAULT_KIND } = require('../data/relationKinds')
+const { pauseRuleOf } = require('./rules/yesNoRules')
 
 // 這個標籤算的純粹是「兩張牌的元素關係」（見 combinationRules.analyzePair），
 // 與牌義無關。原本叫「增強／削弱」像在下價值判斷，但旁邊的辭典文字講的是牌義，
@@ -1002,6 +1003,19 @@ function buildYesNoText(yesNo, entries) {
   const advice = yesNo.yesMeans === 'advice'
   const labels = advice ? ADVICE_VERDICT_LABELS : YES_NO_VERDICT_LABELS
   const [yesWord, noWord] = advice ? ['建議做', '不建議'] : ['會', '不會']
+  // 要停下來的牌在關鍵位置（2026-12-04）：先講停下來，分數放在括號裡當參考，不要讀成「建議做」
+  if (yesNo.pause) {
+    const entry = entries[yesNo.pause.index]
+    const rule = pauseRuleOf(entry.profile)
+    if (rule) {
+      const where = entry.label ? `落在「${entry.label}」` : '是這次抽到的牌'
+      return [
+        YES_MEANS_TEXT[yesNo.yesMeans](yesNo.keyword),
+        `${entry.card.nameZh}正位${where}，代表${rule.reason}，答案偏向「${rule.advice}」，不是直接放行。`,
+        `（整組牌的力道是「${labels[yesNo.verdict]}」，但這張牌落在關鍵位置，比分數重要。）`,
+      ].join('')
+    }
+  }
   const lines = [YES_MEANS_TEXT[yesNo.yesMeans](yesNo.keyword), `牌面的答案：${labels[yesNo.verdict]}。`]
   const towardYes = yesNo.contributions.find((item) => item.share > 0)
   const towardNo = yesNo.contributions.find((item) => item.share < 0)

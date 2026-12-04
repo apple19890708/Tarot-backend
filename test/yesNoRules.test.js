@@ -387,3 +387,67 @@ test('交給 AI 的資料開頭寫明今天的日期與星期，追問也一樣'
   assert.match(buildFollowUpMessage({ reading, cards: [entries[0].card], context }), /^<today>\n現在是台灣時間 \d{4} 年/)
   assert.match(FOLLOW_UP_PROMPT, /時間點一律從 <today> 的日期往後算/)
 })
+
+// ---- 2026-12-04：決策類型、「可以…嗎」的決策題、要停下來的牌 ----
+
+test('問題類型：決策只在沒有其他類型時才算；有決策詞時「喜歡」不算感情', () => {
+  const { matchDomains } = require('../src/services/rules/questionRules')
+  // 真實問題：原本被「喜歡」判成感情
+  assert.deepStrictEqual(matchDomains('請問明天看新房子喜歡的房子可以馬上下訂嗎？'), ['decision'])
+  assert.deepStrictEqual(matchDomains('該不該離開這座城市'), ['decision'])
+  // 有其他類型時照舊，不會多出決策（花色對照不變）
+  assert.deepStrictEqual(matchDomains('該不該繼續這份工作'), ['work'])
+  assert.deepStrictEqual(matchDomains('要不要跟喜歡的人告白'), ['love'])
+  assert.deepStrictEqual(matchDomains('他喜歡我嗎'), ['love'])
+  // 「簽約」問的是結果，不算決策
+  assert.deepStrictEqual(matchDomains('這次的簽約會順利嗎'), [])
+})
+
+test('是非題：「可以（馬上）＋做決定的動作…嗎」是問該不該做；主詞是別人時不算', () => {
+  assert.strictEqual(detectYesNo('請問明天看新房子喜歡的房子可以馬上下訂嗎？').yesMeans, 'advice')
+  assert.strictEqual(detectYesNo('這間套房可以租嗎').yesMeans, 'advice')
+  assert.strictEqual(detectYesNo('我可以直接簽約嗎').yesMeans, 'advice')
+  assert.strictEqual(detectYesNo('能不能買這台車').yesMeans, 'advice')
+  assert.strictEqual(detectYesNo('他可以買到票嗎').yesMeans, 'favorable')
+  assert.strictEqual(detectYesNo('明天可以順利交屋嗎').yesMeans, 'favorable')
+  // heuristic-check：「租到」問的是辦不辦得到
+  assert.strictEqual(detectYesNo('能不能租到便宜的房子').yesMeans, 'favorable')
+})
+
+test('要停下來的牌：該不該做的題目裡，寶劍二等牌正位落在關鍵位置時答案偏向先停下來', () => {
+  const spreads = require('../src/data/spreads')
+  const timeline = spreads.find((s) => s.key === 'timeline')
+  const question = '請問明天看新房子喜歡的房子可以馬上下訂嗎？'
+  const run = (cards, orientations = ['upright', 'upright', 'upright'], q = question) => {
+    const entries = cards.map((card, i) => ({ card, orientation: orientations[i], label: timeline.positions[i].label, hasPosition: true }))
+    const result = analyzeCombination({
+      entries,
+      question: q,
+      positionKeys: timeline.positions.map((p) => p.key),
+      positionWeights: timeline.positions.map((p) => p.weight),
+      relations: timeline.relations,
+    })
+    return { result, formatted: formatAnalysis(result, entries) }
+  }
+  const SUN = major('The Sun', '太陽', 19)
+  const CUPS_3 = pip('cups', 3)
+  const SWORDS_2 = pip('swords', 2)
+
+  // 寶劍二落在「現在」：pause，文字先講停下來
+  const hit = run([CUPS_3, SWORDS_2, SUN])
+  assert.deepStrictEqual(hit.result.yesNo.pause, { index: 1 })
+  assert.match(hit.formatted.yesNo.text, /寶劍2正位落在「現在」，代表還在猶豫、兩邊僵持，答案偏向「先比較、再決定」，不是直接放行/)
+  assert.doesNotMatch(hit.formatted.yesNo.text, /牌面的答案/)
+
+  // 逆位、落在「過去」（不是關鍵位置）、不是該不該做的題目：都沒有
+  assert.strictEqual(run([CUPS_3, SWORDS_2, SUN], ['upright', 'reversed', 'upright']).result.yesNo.pause, null)
+  assert.strictEqual(run([SWORDS_2, CUPS_3, SUN]).result.yesNo.pause, null)
+  assert.strictEqual(run([CUPS_3, SWORDS_2, SUN], undefined, '這間房子會順利成交嗎').result.yesNo.pause, null)
+
+  // 倒吊人落在「未來」也算
+  assert.deepStrictEqual(run([CUPS_3, SUN, major('The Hanged Man', '倒吊人', 12)]).result.yesNo.pause, { index: 2 })
+})
+
+test('交給 AI 的是非題指示：先停下來的答案要照它回答', () => {
+  assert.match(require('../src/services/narrationService').PROMPT_SECTIONS.yesNo, /先停下來/)
+})

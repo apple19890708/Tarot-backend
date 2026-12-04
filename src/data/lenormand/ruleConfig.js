@@ -1,6 +1,6 @@
 // 雷諾曼規則引擎的門檻與字典（v27，詳見 doc/v27-lenormand-plan.md 3-5）。調整門檻改這裡。
 // 判斷在 src/services/lenormand/rules/，文字在 src/services/lenormand/formatter.js。
-const { QUESTION_DOMAINS } = require('../ruleConfig')
+const { QUESTION_DOMAINS, DECISION_YIELD_WORDS } = require('../ruleConfig')
 const { deepFreeze } = require('../../lib/deepFreeze')
 
 // ---- L1 牌性 ----
@@ -41,10 +41,25 @@ const LENORMAND_DOMAINS = {
   },
   social: { label: '人際', themeCardId: 20, keywords: QUESTION_DOMAINS.social.keywords.filter((word) => word !== '家人') },
   study: { label: '學業', themeCardId: 26, keywords: [...QUESTION_DOMAINS.study.keywords] },
+  // 2026-12-04 使用者要求新增：「明天看的房子喜歡的話可以馬上下訂嗎」被「喜歡」判成感情。
+  // 問的是「要不要做這個決定」，關鍵牌用分岔路（選擇）。關鍵詞和塔羅共用（例外與抽查紀錄寫在塔羅的 ruleConfig）。
+  // 決策最多算 1 分（resolveDomain）：「該不該繼續要不要告白」命中兩個決策詞，不能因此蓋過感情。
+  decision: { label: '決策', themeCardId: 22, keywords: [...QUESTION_DOMAINS.decision.keywords] },
 }
-const DOMAIN_ORDER = ['love', 'money', 'work', 'health', 'family', 'social', 'study']
+// 同分時排前面的優先。決策放最後：「該不該繼續這份工作」「要不要跟他告白」仍算工作、感情
+const DOMAIN_ORDER = ['love', 'money', 'work', 'health', 'family', 'social', 'study', 'decision']
 // 比對前先從問題裡拿掉的詞：裡面含有關鍵字，但意思不同
 const DOMAIN_EXCLUDE_WORDS = ['可愛', '熱愛']
+
+// ---- 是非題的主題牌（2026-12-04）----
+// 主題牌陣的主題牌是這幾張時，是非題的答案偏向「先停下來」，兩旁的吉牌只是形容，不能蓋過主題。
+// reason／advice 是短語，完整句子由 formatter 組。
+const PAUSE_THEME_CARDS = {
+  22: { reason: '要選擇、要比較', advice: '先比較、再決定' }, // 分岔路
+  6: { reason: '情況還看不清楚', advice: '先把狀況弄清楚再決定' }, // 雲
+  35: { reason: '要先穩住', advice: '先穩住，不急著動' }, // 錨
+  40: { reason: '時機還沒到', advice: '先等一等，不急著決定' }, // 沙漏
+}
 
 // ---- L3 特殊組合字典 ----
 // 只看相鄰的兩張（同一列左右相鄰；九宮格另含上下相鄰）。cards 沒有順序，除非有 condition：
@@ -135,6 +150,9 @@ module.exports = deepFreeze({
   LENORMAND_DOMAINS,
   DOMAIN_ORDER,
   DOMAIN_EXCLUDE_WORDS,
+  // 複製一份再凍結，不會凍到塔羅的陣列
+  DECISION_YIELD_WORDS: [...DECISION_YIELD_WORDS],
+  PAUSE_THEME_CARDS,
   COMBOS,
   CLEANSERS,
 })

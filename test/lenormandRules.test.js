@@ -60,7 +60,8 @@ test('問題類型：選的優先；沒選看關鍵詞；「家人」同分時�
   assert.equal(resolveDomain({ question: '最近運勢' }).source, 'none')
   assert.equal(resolveDomain({ question: '最近運勢' }).themeCardId, null)
   // heuristic-check 找到的誤判（真實句子）
-  assert.equal(resolveDomain({ question: '這隻貓好可愛，要不要養' }).key, null)
+  // 「可愛」不算感情；「要不要」是決策（2026-12-04 起有決策類型，原本是 null）
+  assert.equal(resolveDomain({ question: '這隻貓好可愛，要不要養' }).key, 'decision')
   assert.equal(resolveDomain({ question: '他是不是還喜歡我？' }).key, 'love')
   assert.equal(resolveDomain({ question: '家人對租屋還是買房的態度會不會影響我' }).key, 'money')
   assert.equal(resolveDomain({ question: '和家人的相處要怎麼改善？' }).key, 'family')
@@ -68,6 +69,51 @@ test('問題類型：選的優先；沒選看關鍵詞；「家人」同分時�
   // 「毛病」「檢查工作」不是健康
   assert.notEqual(resolveDomain({ question: '主管一直挑我毛病' }).key, 'health')
   assert.equal(resolveDomain({ question: '主管一直挑我毛病' }).key, 'work')
+})
+
+test('問題類型：決策（2026-12-04）——有決策詞時「喜歡」不算感情；和主題同分時主題優先', () => {
+  // 真實問題：被「喜歡」判成感情，牌面的分岔路沒被當成關鍵牌
+  const house = resolveDomain({ question: '請問明天看新房子喜歡的房子可以馬上下訂嗎？' })
+  assert.deepEqual(house, { key: 'decision', label: '決策', source: 'keywords', themeCardId: 22 })
+  assert.equal(resolveDomain({ question: '要不要簽約租這間套房' }).key, 'decision')
+  // 同分時主題優先
+  assert.equal(resolveDomain({ question: '該不該繼續這份工作' }).key, 'work')
+  assert.equal(resolveDomain({ question: '要不要跟喜歡的人告白' }).key, 'love')
+  // 沒有決策詞時「喜歡」照樣是感情
+  assert.equal(resolveDomain({ question: '他喜歡我嗎' }).key, 'love')
+  // heuristic-check 抓到的：兩個決策詞不能疊加蓋過主題；「簽約」問的是結果，不算決策
+  assert.equal(resolveDomain({ question: '該不該繼續要不要告白' }).key, 'love')
+  assert.equal(resolveDomain({ question: '該不該繼續要不要買房' }).key, 'money')
+  assert.notEqual(resolveDomain({ question: '這次的簽約會順利嗎' }).key, 'decision')
+})
+
+test('是非題的主題牌：分岔路這類牌在主題牌時答案偏向先停下來，兩旁的吉牌不能蓋過它', () => {
+  const question = '請問明天看新房子喜歡的房子可以馬上下訂嗎？'
+  // 音樂＋分岔路＋鸛鳥：2 吉 1 中性，原本的結論是「整體偏順利」
+  const pause = analyze('theme-3', [48, 22, 17], { question })
+  assert.deepEqual(pause.answer, { kind: 'pause', index: 1, cardId: 22 })
+  // 不是是非題、主題牌不是要停下來的牌、不是主題牌陣：都沒有
+  assert.equal(analyze('theme-3', [48, 22, 17], { question: '這間房子的狀況' }).answer, null)
+  assert.equal(analyze('theme-3', [48, 31, 17], { question }).answer, null)
+  assert.equal(analyze('timeline-3', [48, 22, 17], { question }).answer, null)
+  // 五張主題牌也適用
+  assert.equal(analyze('theme-5', [48, 2, 6, 17, 9], { question }).answer.cardId, 6)
+
+  const common = validateCommon({ spreadKey: 'theme-3', question })
+  const reading = buildLenormandReading({ mode: 'manual', ...common, cardIds: [48, 22, 17] })
+  assert.match(reading.guidance, /^這是是非題，但主題牌「分岔路」代表要選擇、要比較，答案偏向「先比較、再決定」/)
+  assert.doesNotMatch(reading.guidance, /主題被往好的方向描述/)
+  const pairsText = reading.text.sections.find((section) => section.key === 'pairs').lines.join(' ')
+  assert.doesNotMatch(pairsText, /主題被往好的方向描述/)
+})
+
+test('主題牌陣的結論先講主題牌本身，再講形容它的牌與牌性', () => {
+  const common = validateCommon({ spreadKey: 'theme-3', question: '最近的工作狀況' })
+  const reading = buildLenormandReading({ mode: 'manual', ...common, cardIds: [48, 35, 17] })
+  assert.match(reading.guidance, /^這件事的核心是主題牌「錨」（穩定、認真、頑固）。形容它的牌偏吉，主題被往好的方向描述。整體偏順利。/)
+  // 沒有主題牌的牌陣照舊先講牌性
+  const timeline = buildLenormandReading({ mode: 'manual', ...validateCommon({ spreadKey: 'timeline-3', question: '最近的工作狀況' }), cardIds: [48, 35, 17] })
+  assert.match(timeline.guidance, /^整體偏順利。/)
 })
 
 // ---- L1 ----
@@ -290,7 +336,7 @@ test('回應形狀照 3-12：欄位齊全、牌只有精簡欄位、tableau 預�
   const reading = buildLenormandReading({ mode: 'manual', ...common, cardIds: [17, 7, 23, 21, 31, 35, 8, 36, 52] })
   assert.deepEqual(Object.keys(reading).sort(), ['analysis', 'cards', 'deck', 'guidance', 'mode', 'overview', 'question', 'significator', 'spread', 'text'].sort())
   assert.equal(reading.deck, 'lenormand')
-  assert.deepEqual(Object.keys(reading.analysis).sort(), ['combos', 'domain', 'gaze', 'nineBox', 'pairs', 'questionType', 'suits', 'tableau', 'tone'].sort())
+  assert.deepEqual(Object.keys(reading.analysis).sort(), ['answer', 'combos', 'domain', 'gaze', 'nineBox', 'pairs', 'questionType', 'suits', 'tableau', 'tone'].sort())
   assert.equal(reading.analysis.tableau, null)
   assert.equal(reading.analysis.domain.key, 'work')
   assert.equal(reading.analysis.domain.themeIndex, 5)

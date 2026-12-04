@@ -15,6 +15,7 @@ const { analyzeThemeCard } = require('./rules/themeCard')
 const { analyzeHouses } = require('./rules/houses')
 const { analyzeKnighting } = require('./rules/knighting')
 const { analyzeMirroring } = require('./rules/mirroring')
+const { analyzeAnswer } = require('./rules/answer')
 
 function analyzeTableau({ items, spread, domain, significator }) {
   // 大藍圖一定要有代表牌；API 已經擋掉，這裡擋的是之後重算舊紀錄、AI 解讀直接呼叫引擎的情況
@@ -53,9 +54,12 @@ function analyzeLenormand({ items, spread, question = '', domain = null, signifi
   const focus = []
   if (tableau?.center.present) focus.push({ line: 'significator', index: tableau.center.index })
   if (tableau?.themeCard?.present) focus.push({ line: 'theme', index: tableau.themeCard.index })
+  const questionType = analyzeQuestionType({ question, domain: resolved.key || 'general' })
   return {
-    questionType: analyzeQuestionType({ question, domain: resolved.key || 'general' }),
+    questionType,
     domain: resolved,
+    // 是非題＋主題牌是「要停下來」的牌（分岔路等）時，答案偏向先停下來；其他情況是 null
+    answer: analyzeAnswer({ questionType, items }),
     // 大藍圖的整體牌性只看中心周圍的近距離牌（代表牌沒出現時是中心宮位那一格的周圍）
     tone: analyzeTone({ items, spread, cleansed, scope: tableau ? tableau.distances.near : null }),
     pairs: analyzePairs({ items, spread, focus }),

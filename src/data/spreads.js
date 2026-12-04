@@ -201,28 +201,32 @@ const spreads = [
     key: 'celtic-cross',
     name: '塞爾特十字',
     cardCount: 10,
-    description: '最完整的經典牌陣，從現況、阻礙、內外在到最終走向逐層盤點。',
+    description: '最完整的經典牌陣，攤開整件事的來龍去脈：卡點、過去的影響、內心真正想要的、環境的壓力與可能的走向。',
     grid: { cols: 4, rows: 4 },
+    // 位置說明與關係對依 doc/v06-tarot-spread-relations-plan.md §5（2026-12-03 對照托特塔羅牌陣筆記調整）
     positions: [
       // 阻礙傳統上橫跨在現況之上，但疊起來會互相遮住，改成排在現況正下方
-      { key: 'present', label: '現況', prompt: '事情目前的核心狀態', weight: 0.15, layout: { col: 2, row: 2 } },
-      { key: 'challenge', label: '阻礙', prompt: '橫跨在現況上的力量', weight: 0.12, layout: { col: 2, row: 3 } },
-      { key: 'foundation', label: '根基', prompt: '潛意識、你沒說出口的動機', weight: 0.08, layout: { col: 2, row: 4 } },
-      { key: 'past', label: '過去', prompt: '剛過去、正在淡出的影響', weight: 0.06, layout: { col: 1, row: 2 } },
-      { key: 'conscious', label: '意識', prompt: '你認為自己要的、表面上的目標', weight: 0.09, layout: { col: 2, row: 1 } },
-      { key: 'near-future', label: '近未來', prompt: '接下來即將發生的事', weight: 0.1, layout: { col: 3, row: 2 } },
-      { key: 'self', label: '自我', prompt: '你在這件事裡的姿態', weight: 0.08, layout: { col: 4, row: 4 } },
-      { key: 'environment', label: '環境', prompt: '他人與外在條件', weight: 0.07, layout: { col: 4, row: 3 } },
-      { key: 'hopes-fears', label: '希望與恐懼', prompt: '你最期待也最害怕的', weight: 0.08, layout: { col: 4, row: 2 } },
-      { key: 'outcome', label: '結果', prompt: '照目前走向會走到的結局', weight: 0.17, layout: { col: 4, row: 1 } },
+      { key: 'present', label: '現況', prompt: '問題的核心，現在最需要被看見的狀態', weight: 0.15, layout: { col: 2, row: 2 } },
+      { key: 'challenge', label: '阻礙', prompt: '和現況交叉的挑戰或壓力，也可能是促成成長的力量', weight: 0.12, layout: { col: 2, row: 3 } },
+      { key: 'foundation', label: '根基', prompt: '潛意識與深層原因：不明顯的根源、舊模式、沒說出口的動機', weight: 0.08, layout: { col: 2, row: 4 } },
+      { key: 'past', label: '過去', prompt: '已經發生、仍在影響現在的近期經驗，帶來的資源或包袱', weight: 0.06, layout: { col: 1, row: 2 } },
+      { key: 'conscious', label: '意識', prompt: '意識層面的想法，你認為自己要的、正在追求的方向', weight: 0.09, layout: { col: 2, row: 1 } },
+      { key: 'near-future', label: '近未來', prompt: '短期內較可能出現的發展，還可以改變，不是定數', weight: 0.1, layout: { col: 3, row: 2 } },
+      { key: 'self', label: '自我', prompt: '你的態度、立場，以及手上可用的力量', weight: 0.08, layout: { col: 4, row: 4 } },
+      { key: 'environment', label: '環境', prompt: '他人、職場、家庭、關係等外在條件，是助力還是考驗', weight: 0.07, layout: { col: 4, row: 3 } },
+      { key: 'hopes-fears', label: '希望與恐懼', prompt: '你最想要與最害怕的事，常是同一件事的兩面', weight: 0.08, layout: { col: 4, row: 2 } },
+      { key: 'outcome', label: '結果', prompt: '照目前的能量延伸下去的整體趨勢，是提醒不是判決', weight: 0.17, layout: { col: 4, row: 1 } },
     ],
+    // 依解讀順序排：① 核心 ② 原因 ③ 意識與近期 ④ 人與環境 ⑤ 內心拉扯與結果
+    // depth 的 from 是表面、to 是底下（框架句「表面是 from，底下是 to」）
     relations: [
-      { from: 0, to: 1, kind: 'crossing' }, // 現況 × 阻礙，這個牌陣的核心
-      { from: 2, to: 4, kind: 'depth' }, // 根基 × 意識，潛意識與表意識的落差
-      { from: 3, to: 5, kind: 'sequence' }, // 過去 × 近未來
-      { from: 6, to: 7, kind: 'contrast' }, // 自我 × 環境
-      { from: 8, to: 9, kind: 'projection' }, // 希望恐懼 × 結果
-      { from: 0, to: 9, kind: 'arc' }, // 現況 × 結果
+      { from: 0, to: 1, kind: 'crossing' }, // ① 現況 × 阻礙，這個牌陣的核心
+      { from: 3, to: 2, kind: 'depth' }, // ② 表面是過去的事件，底下是根基的舊模式：事情怎麼走到現在
+      { from: 4, to: 2, kind: 'depth' }, // ② 表面是意識想要的，底下是根基：表意識與潛意識的落差（經典的上下軸）
+      { from: 4, to: 5, kind: 'contrast' }, // ③ 想追求的方向 × 短期真的會發生的
+      { from: 6, to: 7, kind: 'contrast' }, // ④ 自我 × 環境：外界是助力還是拉扯
+      { from: 8, to: 9, kind: 'projection' }, // ⑤ 希望恐懼 × 結果
+      { from: 0, to: 9, kind: 'arc' }, // 現況 × 結果，整段的起點到終點
     ],
   },
 ]

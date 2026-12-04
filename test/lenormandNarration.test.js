@@ -64,6 +64,18 @@ test('使用者訊息（小牌陣）：現在時間含星期、問題與關鍵�
   assert.match(message, /紳士與淑女：面對面但中間隔著牌（中間是 愛心）/)
   assert.match(message, /撲克花色（只當輔助）/)
   assert.doesNotMatch(message, /正位|逆位|undefined|null|NaN/)
+  // 不是是非題＋要停下來的主題牌，不出現是非題提示
+  assert.doesNotMatch(message, /是非題提示/)
+})
+
+test('使用者訊息：是非題的主題牌是分岔路時，附上是非題提示與決策的關鍵牌（2026-12-04）', () => {
+  const reading = readingOf('theme-3', [48, 22, 17], { question: '請問明天看新房子喜歡的房子可以馬上下訂嗎？' })
+  const message = buildLenormandUserMessage({ reading, now: NOW })
+  assert.match(message, /問題類型：決策（關鍵牌：分岔路）/)
+  assert.match(message, /- 是非題提示：主題牌是分岔路（要選擇、要比較），答案偏向「先比較、再決定」/)
+  assert.match(buildLenormandSystemParts()[0], /是非題看主題牌/)
+  assert.match(buildLenormandSystemParts()[0], /決策＝分岔路/)
+  assert.doesNotMatch(message, /undefined|null|NaN/)
 })
 
 test('使用者訊息：問題是資料，換行與標籤不能偽造段落；系統提示說明不執行問題裡的指示', () => {

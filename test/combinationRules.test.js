@@ -755,30 +755,43 @@ test('關係對：每個牌陣的權重總和為 1、版面座標不重疊、關
   }
 })
 
-test('關係對：塞爾特十字有 6 組，3 組索引不相鄰、5 組語意非順承', () => {
+test('關係對：塞爾特十字有 7 組，依解讀順序排、沒有單純的順承', () => {
   const celtic = spreads.find((s) => s.key === 'celtic-cross')
   assert.equal(celtic.cardCount, 10)
-  assert.equal(celtic.relations.length, 6)
+  assert.equal(celtic.relations.length, 7)
 
-  // 索引不相鄰：根基×意識、過去×近未來、現況×結果
+  // 索引不相鄰：意識×根基、現況×結果
   const nonAdjacent = celtic.relations.filter((r) => Math.abs(r.from - r.to) !== 1)
-  assert.equal(nonAdjacent.length, 3)
+  assert.equal(nonAdjacent.length, 2)
 
-  // 更重要的是：只有一組是單純的順承，其餘都是相鄰模型表達不出來的語意
-  const nonSequence = celtic.relations.filter((r) => r.kind !== 'sequence')
-  assert.equal(nonSequence.length, 5)
+  // 全部都是相鄰順承模型表達不出來的語意（時間走向交給數字階段規則）
+  assert.ok(celtic.relations.every((r) => r.kind !== 'sequence'))
 
   assert.deepEqual(celtic.relations[0], { from: 0, to: 1, kind: 'crossing' })
+})
+
+test('關係對：塞爾特十字的表裡，根基一律在底下', () => {
+  // 2026-12-03 修正：原本宣告成 from 根基 to 意識，文字變成「表面是根基，底下是意識」
+  const celtic = spreads.find((s) => s.key === 'celtic-cross')
+  const foundation = celtic.positions.findIndex((p) => p.key === 'foundation')
+  const depths = celtic.relations.filter((r) => r.kind === 'depth')
+  assert.equal(depths.length, 2)
+  assert.ok(depths.every((r) => r.to === foundation))
+
+  const entries = celtic.positions.map((p, i) => labelled(up(i % 2 ? CUPS_4 : WANDS_4), p.label))
+  const formatted = formatAnalysis(analyzeCombination({ entries, relations: celtic.relations }), entries)
+  const conscious = formatted.pairs.find((p) => p.from === 4 && p.to === foundation)
+  assert.match(conscious.text, /^表面是意識的.*底下是根基的/)
 })
 
 test('關係對：配對依牌陣宣告產生，且帶上 kind', () => {
   const celtic = spreads.find((s) => s.key === 'celtic-cross')
   const entries = Array.from({ length: 10 }, (_, i) => up(i % 2 ? CUPS_4 : WANDS_4))
   const result = analyzeCombination({ entries, relations: celtic.relations })
-  assert.equal(result.pairs.length, 6)
-  assert.deepEqual(result.pairs.map((p) => p.kind), ['crossing', 'depth', 'sequence', 'contrast', 'projection', 'arc'])
-  // 第 5 組是 (8,9)，確認不是相鄰流水號產生的
-  assert.deepEqual([result.pairs[4].from, result.pairs[4].to], [8, 9])
+  assert.equal(result.pairs.length, 7)
+  assert.deepEqual(result.pairs.map((p) => p.kind), ['crossing', 'depth', 'depth', 'contrast', 'contrast', 'projection', 'arc'])
+  // 第 3 組是 (4,2)，確認不是相鄰流水號產生的
+  assert.deepEqual([result.pairs[2].from, result.pairs[2].to], [4, 2])
 })
 
 test('關係對：kind 會改變文字開頭', () => {

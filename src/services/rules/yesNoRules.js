@@ -52,6 +52,8 @@ function detectYesNo(question) {
 
   // 問的是「該不該做」：答案是建議與否，不是事情會不會發生
   if (YES_NO.advicePattern.test(text)) return { yesMeans: 'advice', keyword: null }
+  // 「可以馬上下訂嗎」：可以＋做決定的動作，也是問該不該做（2026-12-04）
+  if (YES_NO.decisionActPattern.test(text)) return { yesMeans: 'advice', keyword: null }
   const find = (keywords) => keywords.find((keyword) => text.includes(keyword)) || null
   const change = find(YES_NO.changeKeywords)
   const stay = find(YES_NO.stayKeywords)
@@ -77,6 +79,24 @@ function favorableValue(item) {
   const value = vector.polarity * vector.intensity
   if (item.orientation !== 'reversed') return value
   return value > 0 ? -value * YES_NO.reversedPositive : -value * YES_NO.reversedNegative
+}
+
+// 要停下來的牌（2026-12-04）：YES_NO.pauseCards 裡和這張牌相同的那一條，沒有時 null
+function pauseRuleOf(profile) {
+  if (!profile) return null
+  return (
+    YES_NO.pauseCards.find((rule) =>
+      rule.major !== undefined ? profile.kind === 'major' && profile.majorNumber === rule.major : profile.kind === 'pip' && profile.suit === rule.suit && profile.pipNumber === rule.number,
+    ) || null
+  )
+}
+
+// 該不該做的題目裡，要停下來的牌正位落在現況／核心／結果／未來（沒有牌陣時只看只抽一張的情況）
+function findPause(items, positionKeys) {
+  const keys = Array.isArray(positionKeys) && positionKeys.length === items.length ? positionKeys : null
+  const candidates = keys ? items.filter((item) => YES_NO.pauseKeys.includes(keys[item.index])) : items.length === 1 ? items : []
+  const hit = candidates.find((item) => item.orientation !== 'reversed' && pauseRuleOf(item.profile))
+  return hit ? { index: hit.index } : null
 }
 
 // count：參與計算的牌數。門檻跟著 √張數 縮小（見 ruleConfig 的 YES_NO.lean 說明）
@@ -141,7 +161,9 @@ function analyzeYesNo({ question, items, positionKeys = null, positionWeights = 
     score: round2(score),
     verdict: verdictOf(round2(score), known.length),
     contributions,
+    // 該不該做＋要停下來的牌在關鍵位置：答案偏向先停下來，verdict 只當參考（只有 advice 會有，其他是 null）
+    pause: kind.yesMeans === 'advice' ? findPause(items, positionKeys) : null,
   }
 }
 
-module.exports = { detectYesNo, analyzeYesNo, verdictOf }
+module.exports = { detectYesNo, analyzeYesNo, verdictOf, pauseRuleOf }
