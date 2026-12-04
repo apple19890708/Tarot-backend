@@ -1,7 +1,7 @@
 # v30　托特塔羅占卜系統
 
 建立日期：2026-12-04
-狀態：實作中（階段 1～3 完成，2026-12-04）
+狀態：實作中（階段 1～4 完成，2026-12-04）
 
 ## 一、目標
 
@@ -215,6 +215,9 @@
   - 兩邊都相剋：**受阻**。
   - 一邊互助、一邊相剋：**拉扯**。
   - 兩邊的牌彼此相剋，但都和中間互助：中間是**調停者**。
+    依上表，沒有一個元素能同時和一對相剋的元素互助，所以實作上放寬成：兩邊彼此相剋，中間和兩邊都不相剋，且至少和一邊互助（例如火在風與土之間）。見決議紀錄（階段 4）。
+  - 中性的鄰居不加強也不削弱，判斷時略過：相剋＋中性算受阻，互助＋中性算發揮得好。
+  - 至少有兩個鄰居的牌才判斷。凱爾特十字只判現況、根基、意識、結果四個位置，其他位置只列出那一組的關係。單張牌陣例外，和今日旬牌比。
 - 牌陣不是一列時，依牌陣的 `relations` 決定誰和誰相鄰（3-6）。
 - 大牌的元素：
   - 星座牌取星座的元素。
@@ -323,7 +326,7 @@
 |---|---|---|---|
 | T1 | 元素尊貴 | 每張牌依 `relations` 算出發揮得好、受阻、拉扯、調停、中性（3-3-6）。受阻的牌在牌義區改顯示受阻說法 | 全部（單張只和今日旬牌比） |
 | T2 | 元素分布 | 四元素各幾張、缺哪一個、哪一個過多；`elements-5` 另看每個位置的牌元素是否和位置相同（「得位」） | 全部 |
-| T3 | 行星與星座 | 同一顆行星出現兩次以上（例如高塔是火星，聖杯五是「火星在天蠍座」）；守護關係（例如皇帝是牡羊，高塔的火星守護牡羊）；同星座重複。字典由 Claude Code 撰寫「這顆行星／星座在這件事裡代表的力量」 | 全部 |
+| T3 | 行星與星座 | 同一顆行星出現兩次以上（例如高塔是火星，聖杯五是「火星在天蠍座」）；守護關係（例如皇帝是牡羊，高塔的火星守護牡羊，**只看行星大牌守護星座大牌**）；同星座重複。張數門檻隨牌數放大（階段 4 決議）。字典由 Claude Code 撰寫「這顆行星／星座在這件事裡代表的力量」 | 全部 |
 | T4 | 星座相位與階段 | 有星座的牌兩兩比對相位：同星座、六合 60°、四分 90°、三分 120°、對分 180°，用星座整數計算。統計開創、固定、變動的張數，判斷事情在起頭、卡住，還是轉換 | 兩張以上 |
 | T5 | 生命之樹 | 質點的分布：落在哪一柱、哪一層；大牌路徑兩端的質點有沒有出現（**連通**）；抽到的牌在樹上有沒有連成一條線（例如 Tiphareth 到 Malkuth）；四界分布 | 全部 |
 | T6 | 宮廷牌 | 列出宮廷牌的子元素性格、黃道範圍。和本命旬重疊時，標出「可能是你自己」；否則讀成「某一種人或態度」 | 有宮廷牌時 |
@@ -559,6 +562,116 @@
 }
 ```
 
+### 3-15 抽牌 API 形狀（階段 4 定稿，前端照這一節）
+
+`POST /api/thoth/readings/draw`、`POST /api/thoth/readings/manual`：要登入。回應不存檔，保存是階段 7。
+
+- 請求：`{ question?, spreadKey, domain?, birthDecan?, birthDecanAlt? }`；manual 另加 `cards: [id…]`。
+  - `spreadKey`：這一版開放 `single`、`dignity-3`、`elements-5`、`celtic-cross`，其他回 400「這個牌陣還沒開放」。
+  - `domain`：`work`、`money`、`love`、`social`、`study`、`decision`，不收 `stock`。省略或空字串時由後端看問題關鍵詞判斷，判斷不出來是 `null`。
+  - `birthDecan`、`birthDecanAlt`：照 3-8 的規則驗證。
+  - `cards`：照 3-8 的規則驗證。
+  - 錯誤一律回 400 `{ message }`。
+- 今日星空用抽牌當下的時間，以 10 分鐘為一段（同 3-14）。
+- 牌義全文（`meaning`、`blocked`、`celticHints`…）不在這裡，前端從 `/cards` 取。
+  - 牌陣是 `celtic-cross` 時，每張牌顯示 `celticHints[position.key]`。
+  - `dignity` 是 `blocked` 的牌，牌義區改顯示 `blocked[aspect]`。
+- 大小：gzip 後單張約 1.8KB，凱爾特十字約 4.7KB。
+
+```jsonc
+{
+  "deck": "thoth",
+  "mode": "draw",                         // draw 或 manual
+  "question": "這份工作還要繼續嗎",
+  "domain": "work",                       // 使用者選的或關鍵詞判斷的；判斷不出來是 null
+  "aspect": "career",                     // 牌義看哪一面：core、love、career、money、social（3-7）
+  "spread": { "key": "dignity-3", "name": "三張元素尊貴", "description": "…", "cardCount": 3, "grid": { "cols": 3, "rows": 1 } },
+  "at": "2026-12-04T04:00:00.000Z",       // 今日星空的時間（10 分鐘段的開始），存紀錄時用這個
+  "birth": { "decan": 24, "alt": 25 },    // 沒送本命旬是 null；alt 只在交界日才有，否則 null
+  "overview": "左側影響：高塔、主牌：皇帝、右側影響：圓盤九",
+  "guidance": "…",                        // 一段話：主牌的尊貴、元素重心、階段、第一個星空連結
+  "cards": [
+    {
+      "index": 0,
+      "position": { "key": "left", "label": "左側影響", "prompt": "…", "weight": 0.25, "layout": { "col": 1, "row": 1 } },
+      "card": { "id": 16, "slug": "tower", "nameZh": "高塔", "nameEn": "The Tower", "image": "/thoth/tower.svg", "element": null },
+      "dignity": null                     // T1：well 發揮得好、blocked 受阻、mixed 拉扯、mediator 調停、neutral 中性；
+    }                                     //     null＝這個位置不判斷（三張的兩側、凱爾特十字只有一個鄰居的位置）
+  ],
+  "companion": null,                      // single 才有：{ position: { key: "decan", label: "今日旬牌", … }, card: {…} }，就是 sky.sun.decanCard
+  "analysis": {
+    "question": { "domain": "work", "label": "工作", "source": "keywords", "aspect": "career", "kinds": ["yesNo"] },
+    "dignity": {                          // T1
+      "cards": [{ "index": 1, "judged": true, "state": "neutral", "neighbors": [{ "index": 0, "relation": "neutral" }] }],
+      //   relation：same 同類、friendly 互助、neutral 中性、contrary 相剋；single 的鄰居是 { companion: true, relation }
+      "pairs": [{ "from": 0, "to": 1, "kind": "dignity", "relation": "neutral" }],   // 牌陣的每一組 relations（凱爾特十字 7 組）
+      "counts": { "well": 0, "blocked": 0, "mixed": 0, "mediator": 0, "neutral": 1 },
+      "blocked": [],                      // 受阻的牌 index
+      "companion": null                   // single：{ slug, id }
+    },
+    "elements": {                         // T2
+      "counts": { "fire": 1, "water": 0, "air": 0, "earth": 1 }, "planets": 1,      // planets：行星大牌（沒有元素）
+      "dominant": [], "missing": [],      // missing 只在 10 張以上才判斷
+      "placements": [], "inPlace": [], "against": []   // elements-5：每個位置的牌元素和位置元素的關係；得位、相剋的 index
+    },
+    "astrology": {                        // T3
+      "planets": [{ "planet": "mars", "indexes": [0, 3], "majorIndexes": [0] }],    // 同一顆行星重複
+      "rulerships": [{ "planet": "mars", "planetIndex": 0, "sign": "aries", "signIndex": 1 }],   // 行星大牌守護星座大牌
+      "signs": [{ "sign": "aries", "indexes": [1, 2] }],                            // 同星座重複
+      "present": { "planets": ["mars", "venus"], "signs": ["aries", "virgo"] }      // 這次出現的（不論是否重複）
+    },
+    "aspects": {                          // T4；有星座的牌不到 2 張時整個是 null
+      "signedCount": 2,
+      "pairs": [{ "a": 1, "b": 2, "aspect": "trine", "tone": "support" }],         // aspect：conjunction、sextile、square、trine、opposition
+      "tones": { "merge": 0, "support": 1, "tension": 0 },
+      "lean": null,                       // support、tension 或 null（沒有明顯偏哪邊）
+      "modalities": { "cardinal": 1, "fixed": 0, "mutable": 1 },
+      "stage": null                       // cardinal 起頭、fixed 維持或卡住、mutable 轉換與收尾，或 null
+    },
+    "tree": {                             // T5
+      "minorCount": 1,
+      "sephiroth": [{ "number": 9, "indexes": [2] }],                               // 小牌落在哪些質點
+      "pillars": { "mercy": 0, "severity": 0, "balance": 1 },
+      "tiers": { "supernal": 0, "ethical": 0, "astral": 1, "material": 0 },
+      "worlds": { "wands": 0, "cups": 0, "swords": 0, "disks": 1 },                 // key 是花色，名稱看 /cards 的 tree.worlds
+      "dominantPillar": null, "dominantTier": null, "dominantWorld": null,
+      "paths": [{ "index": 1, "number": 28, "from": 7, "to": 9, "litEnds": [9], "connected": false }],   // 大牌的路徑
+      "connected": [],                    // 路徑兩端都有小牌的大牌 index
+      "chains": [{ "indexes": [0, 1], "sephiroth": [7, 8, 9] }]                    // 首尾相接的大牌
+    },
+    "courts": {                           // T6；沒有宮廷牌時整個是 null
+      "courts": [{ "index": 2, "rank": "knight", "suit": "wands", "suitElement": "fire", "rankElement": "fire",
+                   "sign": "sagittarius", "quadrant": null, "from": 230, "to": 260,
+                   "birthMatch": "span", "viaAlt": false }],   // birthMatch：span 可能是你自己、quadrant 公主的象限（最低）、null
+      "youIndexes": [2]
+    },
+    "sky": {                              // T7
+      "at": "2026-12-04T04:00:00.000Z", "todayDecanCard": "wands-09", "retrograde": ["saturn"],
+      "links": [                          // 全部連結，前端在黃道輪上標示
+        { "type": "planet", "priority": 1, "index": 0, "body": "mars", "sign": "virgo", "decan": 15,
+          "retrograde": false, "stationary": false, "moonPhase": null },           // moonPhase 只有女祭司（月亮）才有
+        { "type": "sign", "priority": 2, "index": 1, "sign": "aries", "bodies": ["saturn"] }
+        //   todayDecan（1）：抽到今日旬牌 { decan }
+        //   retrograde（via decan 是 1、via ruler 是 2）：{ planet, via, sign? }
+        //   decanTransit（2）：有星正經過這張數字牌的旬 { decan, bodies }
+        //   court（2）：今日太陽在這張宮廷牌的範圍；quadrant（3）：太陽所在象限的王牌、公主
+      ],
+      "primary": [ /* priority 1 的連結，依 planet → todayDecan → retrograde 排序，最多 3 項，寫進結論 */ ],
+      "primaryOmitted": 0                 // priority 1 但超過 3 項沒寫進結論的數量
+    },
+    "birth": {                            // T8；沒送本命旬時是 null
+      "main": { /* 同 3-14 的 sun：decan、sign、planet、decanCard、court、quadrantSuit、quadrantCards */ },
+      "alt": null,                        // 交界日的相鄰旬，形狀同 main
+      "matches": [{ "kind": "decan", "index": 0, "decan": 24, "viaAlt": false, "priority": 1 }]
+      //   kind：decan 本命旬牌、sign 本命星座的大牌、court 本命範圍的宮廷牌（1）、quadrant 本命象限的王牌與公主（3）
+    }
+  },
+  "sky": { /* 同 3-14 */ },
+  "text": { "sections": [{ "key": "dignity", "title": "元素尊貴", "lines": ["…"] }] }
+  //   sections 的 key 依序：dignity、elements、astrology、aspects、tree、courts、sky、birth；沒有內容的段落不出現
+}
+```
+
 ## 四、階段與進度
 
 | 階段 | 內容 | 狀態 |
@@ -568,7 +681,7 @@
 | 1F | 前端入口：`/thoth` 路由（要登入）、`DivinationMenu` 加「托特」、會員選單紀錄；`/thoth` 頁先放骨架 | 未開始 |
 | 2 | 原創 SVG：共用牌框、78 張主圖、`buildCardArt.js`、預覽頁、`/thoth` 靜態路由、牌背 | **後端完成（2026-12-04）**：牌背是前端 `pixelArt.ts`（3-5），留給前端 |
 | 3 | 星空計算：安裝 `astronomy-engine@2.1.19`；`src/lib/astro/sky.js`（七顆星、旬、逆行、月相、宮廷範圍）、`/sky`、本命旬換算；用天文台公布的節氣、月相、逆行時刻測試；量記憶體 | **完成（2026-12-04）**：形狀見 3-14 |
-| 4 | 規則引擎 T1～T8＋formatter＋`draw`／`manual`（`single`、`dignity-3`、`elements-5`、`celtic-cross`）；邊界測試、模擬觸發率 | 未開始 |
+| 4 | 規則引擎 T1～T8＋formatter＋`draw`／`manual`（`single`、`dignity-3`、`elements-5`、`celtic-cross`）；邊界測試、模擬觸發率 | **完成（2026-12-04）**：形狀見 3-15 |
 | 5 | 前端占卜流程與專屬區塊：`ThothView`、`SkyBanner`、`ThothCorrespondence`、`DignityStrip`、`TreeOfLifeDiagram`、`ZodiacWheel`、`ThothAnalysisPanel`、放大背面的對應卡片 | 未開始 |
 | 6 | 專屬牌陣：`tree-of-life`、`zodiac-12` 與 T9；前端格子排法與輸入 | 未開始 |
 | 7 | 紀錄：`ThothReading`、保存、我的紀錄、月曆、日記、刪帳號清單 | 未開始 |
@@ -680,6 +793,79 @@
   - api-reviewer 審查：權限、欄位、壓縮、新套件都沒問題。
     - 修了一項：`new Date()` 會把不存在的日期默默推到別天（2026-02-30 → 3 月 2 日）。`at` 改成逐欄檢查，並分開「格式錯誤」與「年份超出範圍」兩種訊息，補測試。
     - 限速暫不加：每次計算 0.2ms，比 `requireAuth` 查資料庫還便宜；`guestLimiter` 對登入者本來就略過。之後真要擋單一帳號狂打，`/cards` 的流量比 `/sky` 大，應該先處理 `/cards`。
+
+- 2026-12-04（階段 4 完成）：
+  - 規則一條一檔，放在 `src/services/thoth/rules/`：`dignity`（T1）、`elements`（T2）、`astrology`（T3）、`aspects`（T4）、`tree`（T5）、`courts`（T6）、`sky`（T7）、`birth`（T8）。
+    - `engine.js` 負責整合，`formatter.js` 產生中性文字，`reading.js` 負責驗證與組回應。
+    - 洗牌共用雷諾曼的 `shuffle`。
+    - 門檻與字典在 `src/data/thoth/ruleConfig.js` 的 `ELEMENT_RELATIONS`、`RULES`、`PLANET_FORCES`、`SIGN_FORCES`、`DOMAIN_ASPECTS`。7 顆行星與 12 星座的「代表什麼力量」由 Claude Code 撰寫。
+  - 問題類型用塔羅的 `matchDomains`，命中多個時取第一個；是非、時機、選擇沿用 `analyzeQuestionType`。
+  - 元素尊貴與 3-3-6 字面不同的兩處：
+    - **調停**：照 3-3-6 的表，沒有一個元素能和一對相剋的元素（火水、風土）同時互助，字面定義永遠不會成立。放寬成「兩邊彼此相剋，中間和兩邊都不相剋，且至少和一邊互助」，例如火在風與土之間。
+    - **中性的鄰居略過**：例如相剋＋中性算受阻。
+  - 「至少兩個鄰居才判斷」：三張只判中間（3-3-6）。凱爾特十字只判現況、根基、意識、結果；其他位置只有一個鄰居，判成受阻太武斷，只列那一組關係。
+  - 觸發率模擬：2026 全年隨機 1500 個時間點，每個牌陣 2 萬次，並隨機產生本命旬。
+    - 第一版門檻太鬆，凱爾特十字有幾項幾乎每次都出現：
+      - 同星座重複 87%。
+      - 守護 49%：當時數字牌、宮廷牌的星座也算進去。
+      - 大牌連成線 60%。
+      - 「支持相位比較多」74%：十二星座裡支持的組合本來就比緊張多，比例是 4:3。
+      - 柱、層、四界集中在三張牌陣是 32%～43%：平衡柱本來就佔小牌的四成多。
+    - 調整：
+      - 同行星、同星座、連成線的張數門檻改成隨牌數放大：要 max(最少張數, 牌數 × 0.3) 張。
+      - 守護只看行星大牌守護星座大牌。
+      - 相位要佔支持＋緊張合計的 75% 以上，且至少 2 組，才說偏哪一邊。
+      - 柱、層、四界要至少 3 張，且超過小牌的六成。
+    - 調整後的比例：
+      | 項目 | 三張 | 五張 | 凱爾特十字 |
+      |---|---|---|---|
+      | 主牌受阻（每張被判斷的牌） | 18% | 7% | 18% |
+      | 同行星 | 4% | 12% | 18% |
+      | 守護 | 1% | 4% | 17% |
+      | 同星座 | 12% | 35% | 16% |
+      | 階段（開創／固定／變動） | 48% | 49% | 34% |
+      | 相位偏一邊 | 10% | 27% | 7% |
+      | 柱集中 | 4% | 19% | 21% |
+      | 連成一條線 | 8% | 22% | 27% |
+      | 路徑連通 | 1% | 8% | 53% |
+      | 元素過多 | 4% | 30% | 17% |
+      | 缺元素（只有 10 張才判斷） | — | — | 24% |
+      | 宮廷牌「可能是你自己」 | 4% | 7% | 14% |
+    - 單張：受阻 23%、發揮得好 46%、中性 32%（行星牌一律中性）。
+    - 凱爾特十字的路徑連通是 53%，保留：
+      - 只有在大牌兩端的質點剛好都有小牌時才成立，是樹上的實際狀態，不是湊數的結論。
+      - 三張、五張只有 1% 和 8%。
+    - 四元素十字的「得位／位置相剋」各約 64%，保留：
+      - 這是每個位置本身的描述，算位置解讀，不算結論。
+      - 每個位置的機率約 23%，四個位置合計就會這麼高。
+  - T7 優先順序：
+    - 優先順序 1，寫進結論，最多 3 項：
+      - 行星大牌 × 那顆星的現況。
+      - 抽到今日旬牌。
+      - 數字牌的旬主星正在逆行。
+    - 優先順序 2，只在黃道輪上標：
+      - 星座大牌的星座裡有星。
+      - 有星經過數字牌的旬。
+      - 牌的星座由逆行中的行星守護。
+      - 今日太陽在宮廷牌的範圍。
+    - 優先順序 3：太陽所在象限的王牌與公主（D7）。
+    - 全年模擬，「至少有一項寫進結論」的比例：單張 16%、三張 41%、五張 58%、凱爾特十字 82%。
+      任何一種連結（含只在黃道輪上的）：三張 78%、凱爾特十字 99%，和 3-7 預期的「幾乎每次都會連到」一致，所以要排優先順序。
+    - 逆行的比例偏高（凱爾特十字 42%），因為木星、土星一年有三成多的時間在逆行。計畫書明訂逆行優先，所以保留；文字一律讀成「回頭檢視」，不讀成壞事。
+  - 文字：
+    - 不寫正逆位、不寫偉特名稱，測試隨機抽 400 次檢查。
+    - 受阻的牌一定會被提到。
+    - 一兩張牌不列元素分布。
+  - 回應形狀見 3-15。
+    - gzip 後：單張約 1.8KB、三張 2.5KB、五張 3.2KB、凱爾特十字 4.7KB。
+    - 計算約 1ms，第一次算星空約 12ms，之後走快取。
+  - 測試：`test/thothRules.test.js` 18 項，涵蓋 T1～T8 的邊界、問題類型、輸入驗證、文字、API 形狀與 400。
+    - 每個門檻都故意改壞過一次，確認會有測試失敗；有兩個一開始擋不到（相位比例、柱集中比例），已補案例。
+    - `npm test` 746 項通過。
+  - api-reviewer 審查：沒有必修的問題。權限、輸入驗證、回應內容、壓縮、記憶體都檢查過，另外隨機丟了 8000 次以上的畸形輸入，沒有出現例外。
+    - 已採納：API 層的 400 測試補上型別錯誤的案例（陣列、`__proto__`、字串數字等）。
+    - 不在這一版處理：`question` 送非字串時會被當成空字串，而不是回 400。這是塔羅共用的 `validateQuestion` 原本就有的行為，要改應該連塔羅、雷諾曼一起改。
+    - 不處理：`analysis.sky` 的 `at`、`todayDecanCard`、`retrograde` 和頂層的 `sky` 重複，每份回應只多幾十 bytes。
 
 ## 附錄 A　大牌對應（克勞利托特體系）
 

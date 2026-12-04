@@ -6,6 +6,9 @@
 //   GET  /cards     78 張牌（對應＋牌義）與對照資料 → { cards, suits, astrology, tree }
 //   GET  /spreads   牌陣定義                         → { spreads }
 //   GET  /sky?at=   今日星空（七顆星、逆行、月相、太陽的旬牌與宮廷範圍）→ 見計畫書 3-14；at 省略時是現在
+//   POST /readings/draw    { question, spreadKey, domain?, birthDecan?, birthDecanAlt? } → 後端洗牌、分析（3-15）
+//   POST /readings/manual  同上加 cards: [id…]（扇形、輸入實體牌），後端依牌號重算
+const crypto = require('crypto')
 const express = require('express')
 
 const { cards, SUITS } = require('../data/thoth/cards')
@@ -13,6 +16,7 @@ const { spreads } = require('../data/thoth/spreads')
 const astrology = require('../data/thoth/astrology')
 const tree = require('../data/thoth/treeOfLife')
 const { skyAt, isSupportedDate } = require('../lib/astro/sky')
+const { validateCommon, validateCardIds, drawCardIds, buildThothReading } = require('../services/thoth/reading')
 
 // /cards 附帶的對照資料：前端畫黃道輪、樹圖與對應卡片用（只放資料，不放函式）
 const ASTROLOGY_REFERENCE = {
@@ -55,7 +59,8 @@ function parseSkyTime(raw) {
   return { date }
 }
 
-function createThothRouter({ requireAuth }) {
+// rng：洗牌用的亂數（rng(max) → 0～max-1）；now：抽牌時間（決定今日星空）。測試都可以注入固定值
+function createThothRouter({ requireAuth, rng = crypto.randomInt, now = () => new Date() }) {
   if (typeof requireAuth !== 'function') {
     throw new Error('createThothRouter 需要 requireAuth。')
   }
@@ -81,6 +86,23 @@ function createThothRouter({ requireAuth }) {
     if (error) return res.status(400).json({ message: error })
     res.set('Cache-Control', req.query.at === undefined ? 'private, max-age=300' : 'private, max-age=86400')
     res.json(skyAt(date))
+  })
+
+  // 抽牌（3-8）：分析一律由後端依牌號與抽牌時間重算。回應不存檔（保存是階段 7）
+  router.post('/readings/draw', (req, res) => {
+    const common = validateCommon(req.body || {})
+    if (common.error) return res.status(400).json({ message: common.error })
+    const cardIds = drawCardIds(common.spread.cardCount, rng)
+    res.json(buildThothReading({ mode: 'draw', ...common, cardIds, sky: skyAt(now()) }))
+  })
+
+  router.post('/readings/manual', (req, res) => {
+    const body = req.body || {}
+    const common = validateCommon(body)
+    if (common.error) return res.status(400).json({ message: common.error })
+    const { cardIds, error } = validateCardIds(body.cards, common.spread)
+    if (error) return res.status(400).json({ message: error })
+    res.json(buildThothReading({ mode: 'manual', ...common, cardIds, sky: skyAt(now()) }))
   })
 
   return router
