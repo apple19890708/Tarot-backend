@@ -23,6 +23,7 @@ const { createDailyCardRouter } = require('./routes/dailyCard')
 const { createJournalRouter } = require('./routes/journal')
 const { createNotificationsRouter } = require('./routes/notifications')
 const { createLenormandRouter } = require('./routes/lenormand')
+const { createThothRouter } = require('./routes/thoth')
 const { createTarotRouter } = require('./routes/tarot')
 const { createNotificationCenter } = require('./services/notificationCenter')
 const Notification = require('./models/Notification')
@@ -198,6 +199,8 @@ app.use('/api', createJournalRouter({ ensureDatabase, requireAuth }))
 app.use('/api', createNotificationsRouter({ ensureDatabase, requireAuth, Notification }))
 // 雷諾曼（v27）：整個 router 只給 admin 與開通 lenormandAccess 的會員；刪除自己的紀錄只要登入
 app.use('/api/lenormand', createLenormandRouter({ requireLenormandAccess, requireAuth, ensureDatabase, aiQuota: tarotAiQuota }))
+// 托特塔羅（v30）：整個 router 只要登入（D2，開放給所有會員）；AI 解讀另外要 AI 權限
+app.use('/api/thoth', createThothRouter({ requireAuth }))
 
 app.get('/api/health', async (_req, res) => {
   const cardCount = isDatabaseReady() ? await Card.countDocuments() : 0
