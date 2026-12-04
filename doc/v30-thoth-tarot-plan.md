@@ -1,7 +1,7 @@
 # v30　托特塔羅占卜系統
 
 建立日期：2026-12-04
-狀態：實作中（階段 1、2 完成，2026-12-04）
+狀態：實作中（階段 1～3 完成，2026-12-04）
 
 ## 一、目標
 
@@ -523,6 +523,42 @@
 - `relations[].kind`：`dignity`（單純相鄰比元素尊貴），凱爾特十字沿用塔羅的 `crossing`、`depth`、`contrast`、`projection`、`arc`。
 - 這一版只有 `single`、`dignity-3`、`elements-5`、`celtic-cross`。`tree-of-life`、`zodiac-12` 在階段 6 加入。
 
+### 3-14 今日星空 API 形狀（階段 3 定稿，前端照這一節）
+
+`GET /api/thoth/sky?at=`：要登入（router 層的 `requireAuth`）。
+
+- `at` 可以省略，省略時是現在，回 `Cache-Control: private, max-age=300`。
+- `at` 只收含時區的 ISO 時間，例如 `2026-12-04T12:00:00+08:00` 或 `…Z`，年份限 1900～2100，其他回 400 `{ message }`。指定 `at` 時回 `max-age=86400`。
+- `at` 每個欄位都要真的存在：2026-02-30、`T24:00`、`+24:00` 這類都回 400（格式錯誤），不會被默默推到別天。
+- 以 10 分鐘為一段計算：回應的 `at` 是該段的開始時間，同一段的請求結果完全相同。
+  - 前端要查「現在」時直接省略 `at`。
+  - 一定要帶 `at` 時，先把時間對齊到 10 分鐘，不然每次網址都不同，瀏覽器快取用不上。
+- 抽牌回應（階段 4）會帶同一個形狀的 `sky`。
+
+```jsonc
+{
+  "at": "2026-12-04T04:00:00.000Z",     // 計算用的時間（10 分鐘段的開始，UTC）
+  "taipeiDate": "2026-12-04",           // 台北日期；時刻由前端自己換成台北時間顯示
+  "bodies": [                            // 固定 7 筆，順序 sun, moon, mercury, venus, mars, jupiter, saturn
+    { "key": "sun", "longitude": 252.002, "sign": "sagittarius", "degree": 12,   // degree：在該星座的第幾度（0～30）
+      "decan": 25, "decanCard": "wands-09",
+      "speed": null, "retrograde": false, "stationary": false },               // 太陽、月亮的 speed 是 null，不會逆行
+    { "key": "saturn", "longitude": 7.971, "sign": "aries", "degree": 7.97, "decan": 0, "decanCard": "wands-02",
+      "speed": -0.0124, "retrograde": true, "stationary": false }              // speed：每天幾度，負的是逆行
+  ],
+  "sun": {                                // 太陽所在的旬（今日旬牌）與關聯的牌
+    "decan": 25, "sign": "sagittarius", "planet": "moon", "decanCard": "wands-09",
+    "court": "wands-knight",              // 太陽落在哪張騎士／女王／王子的範圍（一定剛好一張）
+    "quadrantSuit": "cups", "quadrantCards": ["cups-ace", "cups-princess"]       // 象限（D7，優先順序最低）
+  },
+  "moonPhase": { "key": "waning-crescent", "zh": "殘月", "angle": 305.09 },
+  //   key：new 新月、waxing-crescent 眉月、first-quarter 上弦月、waxing-gibbous 盈凸月、
+  //        full 滿月、waning-gibbous 虧凸月、last-quarter 下弦月、waning-crescent 殘月（各 45°）
+  "retrograde": ["saturn"],               // 正在逆行的行星
+  "stationary": []                        // 正在停滯的行星（一天移動不到門檻，停滯時也可能同時在 retrograde 裡）
+}
+```
+
 ## 四、階段與進度
 
 | 階段 | 內容 | 狀態 |
@@ -531,7 +567,7 @@
 | 1 | 後端資料與權限：`cards.js`（78 張對應＋Claude 撰寫的牌義與受阻說法）、`astrology.js`、`treeOfLife.js`、`spreads.js`、凱爾特十字的逐張位置提示（780 句）、`routes/thoth.js`（`requireAuth`）、`/cards`、`/spreads`；資料完整性測試；api-reviewer | **完成（2026-12-04）**：形狀見 3-13 |
 | 1F | 前端入口：`/thoth` 路由（要登入）、`DivinationMenu` 加「托特」、會員選單紀錄；`/thoth` 頁先放骨架 | 未開始 |
 | 2 | 原創 SVG：共用牌框、78 張主圖、`buildCardArt.js`、預覽頁、`/thoth` 靜態路由、牌背 | **後端完成（2026-12-04）**：牌背是前端 `pixelArt.ts`（3-5），留給前端 |
-| 3 | 星空計算：安裝 `astronomy-engine@2.1.19`；`src/lib/astro/sky.js`（七顆星、旬、逆行、月相、宮廷範圍）、`/sky`、本命旬換算；用天文台公布的節氣、月相、逆行時刻測試；量記憶體 | 未開始 |
+| 3 | 星空計算：安裝 `astronomy-engine@2.1.19`；`src/lib/astro/sky.js`（七顆星、旬、逆行、月相、宮廷範圍）、`/sky`、本命旬換算；用天文台公布的節氣、月相、逆行時刻測試；量記憶體 | **完成（2026-12-04）**：形狀見 3-14 |
 | 4 | 規則引擎 T1～T8＋formatter＋`draw`／`manual`（`single`、`dignity-3`、`elements-5`、`celtic-cross`）；邊界測試、模擬觸發率 | 未開始 |
 | 5 | 前端占卜流程與專屬區塊：`ThothView`、`SkyBanner`、`ThothCorrespondence`、`DignityStrip`、`TreeOfLifeDiagram`、`ZodiacWheel`、`ThothAnalysisPanel`、放大背面的對應卡片 | 未開始 |
 | 6 | 專屬牌陣：`tree-of-life`、`zodiac-12` 與 T9；前端格子排法與輸入 | 未開始 |
@@ -618,6 +654,32 @@
       改成白名單 `scripts/lib/svgSafety.js`，只允許產生器用到的元素與屬性，`url()` 只能指向自己的定義。塔羅、雷諾曼、托特的牌面測試共用。
     - 測試補上「靜態路由掛在 `securityHeaders()` 後面」的檢查（`/cards`、`/lenormand`、`/thoth`），否則牌面不會帶 CSP 與 nosniff。
   - 測試：`test/thothArt.test.js` 6 項，涵蓋檔案齊全、SVG 合法與大小、和來源一致、沒有 Unicode 符號與偉特名稱、牌面標示和資料一致、靜態路由。`npm test` 718 項通過。
+
+- 2026-12-04（階段 3 完成）：
+  - 安裝 `astronomy-engine` 2.1.19（`--save-exact`、放 dependencies，D8），只在 `src/lib/astro/sky.js` 裡 require。
+  - 黃經一律用「回歸黃道、當日真春分點」：
+    - 太陽用 `SunPosition`，月亮用 `EclipticGeoMoon`，行星用 `GeoVector` 轉到當日真黃道。
+    - 用 J2000 黃道算的話，2026 年會差約 0.36°。測試時刻意換成 J2000，節氣與本命旬的 3 項測試就失敗，證明測試擋得住。
+  - 測試的標準答案：
+    - 香港天文台 2026 年 24 個節氣、50 個月相時刻（香港時間＝台北時間）。中央氣象署的天文日曆頁面當天 404。
+    - 外行星停滯時刻：in-the-sky.org，以 NASA DE440 計算。
+    - 結果：節氣時刻的太陽黃經誤差 < 0.02°，中氣前後 1 小時的星座正確；月相角誤差 < 0.1°；木星、土星停滯前後一天的逆行狀態和公布的一致。
+  - 停滯門檻（`src/data/thoth/ruleConfig.js` 的 `SKY.stationaryDegPerDay`）：一天移動不到 2026 年日行中位數的約 5%。
+    - 門檻：水星 0.07°、金星 0.06°、火星 0.03°、木星 0.007°、土星 0.0037°。
+    - 2020～2030 模擬：每次停滯水星約 1.2 天、金星 3.1 天、火星 4.6 天、木星 4.3 天、土星 4.3 天。
+    - 同一段模擬的逆行時間比例：水星 19%、金星 7%、火星 9.5%、木星 30%、土星 37%，和一般天文資料相符。
+  - 月相分 8 段，各 45°，四個主要月相各佔前後 22.5°。
+  - 本命旬：前端 `zodiac.ts` 用 Meeus 低精度公式。1900～2100 每天台北中午和 astronomy-engine 比對：
+    - 最大差 0.0094°。
+    - 旬不同的 14 天都在邊界 0.005° 內，本來就是交界日，兩旬都會列出，只是主旬和相鄰旬對調。
+    - 結論：前端不必改。後端的 `birthDecanOnDate` 只給測試核對用，後端不收出生日期（D6）。
+  - 記憶體：
+    - 載入套件和資料約 +4MB。每次計算約 0.2ms；快取命中時 1 萬次合計 4ms。
+    - 連續 2 萬次不同時間：heapUsed 穩定約 7MB，沒有洩漏；rss 因 V8 擴大新生代到約 115MB，正常使用（每 10 分鐘算一次「現在」，加上抽牌）遠低於此。
+  - 快取：最多 256 段（每段約 1.4KB），滿了丟最舊的。
+  - api-reviewer 審查：權限、欄位、壓縮、新套件都沒問題。
+    - 修了一項：`new Date()` 會把不存在的日期默默推到別天（2026-02-30 → 3 月 2 日）。`at` 改成逐欄檢查，並分開「格式錯誤」與「年份超出範圍」兩種訊息，補測試。
+    - 限速暫不加：每次計算 0.2ms，比 `requireAuth` 查資料庫還便宜；`guestLimiter` 對登入者本來就略過。之後真要擋單一帳號狂打，`/cards` 的流量比 `/sky` 大，應該先處理 `/cards`。
 
 ## 附錄 A　大牌對應（克勞利托特體系）
 

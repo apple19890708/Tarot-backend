@@ -5,12 +5,14 @@
 //
 //   GET  /cards     78 張牌（對應＋牌義）與對照資料 → { cards, suits, astrology, tree }
 //   GET  /spreads   牌陣定義                         → { spreads }
+//   GET  /sky?at=   今日星空（七顆星、逆行、月相、太陽的旬牌與宮廷範圍）→ 見計畫書 3-14；at 省略時是現在
 const express = require('express')
 
 const { cards, SUITS } = require('../data/thoth/cards')
 const { spreads } = require('../data/thoth/spreads')
 const astrology = require('../data/thoth/astrology')
 const tree = require('../data/thoth/treeOfLife')
+const { skyAt, isSupportedDate } = require('../lib/astro/sky')
 
 // /cards 附帶的對照資料：前端畫黃道輪、樹圖與對應卡片用（只放資料，不放函式）
 const ASTROLOGY_REFERENCE = {
@@ -28,6 +30,29 @@ const TREE_REFERENCE = {
   pillars: tree.PILLARS,
   tiers: tree.TIERS,
   worlds: tree.WORLDS,
+}
+
+// ?at= 只收 ISO 8601 的日期時間（要帶時區，例如 2026-12-04T12:00:00+08:00 或 …Z），避免各瀏覽器解析不一致
+const ISO_DATETIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|[+-](\d{2}):(\d{2}))$/
+const FORMAT_ERROR = 'at 要是含時區的 ISO 時間，例如 2026-12-04T12:00:00+08:00。'
+
+// 每個欄位都要在範圍內：new Date() 會把 2026-02-30 默默推到 3 月 2 日、把 T24:00 當成隔天，這裡一律擋掉
+function isRealDateTime(match) {
+  const [, y, mo, d, h, mi, s = '0', offH = '0', offM = '0'] = match
+  const [year, month, day] = [Number(y), Number(mo), Number(d)]
+  if (month < 1 || month > 12 || day < 1) return false
+  if (new Date(Date.UTC(year, month - 1, day)).getUTCDate() !== day) return false
+  return Number(h) <= 23 && Number(mi) <= 59 && Number(s) <= 59 && Number(offH) <= 14 && Number(offM) <= 59
+}
+
+function parseSkyTime(raw) {
+  if (raw === undefined) return { date: new Date() }
+  const match = typeof raw === 'string' ? ISO_DATETIME.exec(raw) : null
+  if (!match || !isRealDateTime(match)) return { error: FORMAT_ERROR }
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) return { error: FORMAT_ERROR }
+  if (!isSupportedDate(date)) return { error: 'at 要在 1900～2100 年之間。' }
+  return { date }
 }
 
 function createThothRouter({ requireAuth }) {
@@ -48,6 +73,14 @@ function createThothRouter({ requireAuth }) {
   router.get('/spreads', (_req, res) => {
     res.set('Cache-Control', STATIC_CACHE)
     res.json({ spreads })
+  })
+
+  // 今日星空（3-4）：以 10 分鐘為一段計算並快取。指定 at 的結果不會變，快取久一點；現在的星空 10 分鐘內有效
+  router.get('/sky', (req, res) => {
+    const { date, error } = parseSkyTime(req.query.at)
+    if (error) return res.status(400).json({ message: error })
+    res.set('Cache-Control', req.query.at === undefined ? 'private, max-age=300' : 'private, max-age=86400')
+    res.json(skyAt(date))
   })
 
   return router
