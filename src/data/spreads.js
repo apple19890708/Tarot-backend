@@ -212,10 +212,11 @@ const spreads = [
       { key: 'past', label: '過去', prompt: '已經發生、仍在影響現在的近期經驗，帶來的資源或包袱', weight: 0.06, layout: { col: 1, row: 2 } },
       { key: 'conscious', label: '意識', prompt: '意識層面的想法，你認為自己要的、正在追求的方向', weight: 0.09, layout: { col: 2, row: 1 } },
       { key: 'near-future', label: '近未來', prompt: '短期內較可能出現的發展，還可以改變，不是定數', weight: 0.1, layout: { col: 3, row: 2 } },
-      { key: 'self', label: '自我', prompt: '你的態度、立場，以及手上可用的力量', weight: 0.08, layout: { col: 4, row: 4 } },
-      { key: 'environment', label: '環境', prompt: '他人、職場、家庭、關係等外在條件，是助力還是考驗', weight: 0.07, layout: { col: 4, row: 3 } },
-      { key: 'hopes-fears', label: '希望與恐懼', prompt: '你最想要與最害怕的事，常是同一件事的兩面', weight: 0.08, layout: { col: 4, row: 2 } },
-      { key: 'outcome', label: '結果', prompt: '照目前的能量延伸下去的整體趨勢，是提醒不是判決', weight: 0.17, layout: { col: 4, row: 1 } },
+      // 右側一柱 7～10 由上往下排（2026-12-04 使用者決定，原本是由下往上）
+      { key: 'self', label: '自我', prompt: '你的態度、立場，以及手上可用的力量', weight: 0.08, layout: { col: 4, row: 1 } },
+      { key: 'environment', label: '環境', prompt: '他人、職場、家庭、關係等外在條件，是助力還是考驗', weight: 0.07, layout: { col: 4, row: 2 } },
+      { key: 'hopes-fears', label: '希望與恐懼', prompt: '你最想要與最害怕的事，常是同一件事的兩面', weight: 0.08, layout: { col: 4, row: 3 } },
+      { key: 'outcome', label: '結果', prompt: '照目前的能量延伸下去的整體趨勢，是提醒不是判決', weight: 0.17, layout: { col: 4, row: 4 } },
     ],
     // 依解讀順序排：① 核心 ② 原因 ③ 意識與近期 ④ 人與環境 ⑤ 內心拉扯與結果
     // depth 的 from 是表面、to 是底下（框架句「表面是 from，底下是 to」）

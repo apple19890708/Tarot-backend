@@ -323,12 +323,82 @@ test('權限：未登入 401、一般會員與 admin 200（不需開通）、停
   assert.throws(() => createThothRouter({}), /requireAuth/)
 })
 
-test('權限結構：requireAuth 是 router 的第一層，所有端點都排在它後面（新端點寫到前面就會失敗）', () => {
+test('權限結構：requireAuth 前面只有公開的 GET /guide（v31），其餘端點都排在它後面（新端點寫到前面就會失敗）', () => {
   const requireAuth = (_req, _res, next) => next()
   const { stack } = createThothRouter({ requireAuth })
-  assert.equal(stack[0].handle, requireAuth)
-  assert.ok(stack.slice(1).every((layer) => layer.route), '第一層之後應該都是端點')
-  assert.ok(stack.length >= 3)
+  const authAt = stack.findIndex((layer) => layer.handle === requireAuth)
+  const publicRoutes = stack.slice(0, authAt).map((layer) => `${Object.keys(layer.route.methods).join(',')} ${layer.route.path}`)
+  assert.deepEqual(publicRoutes, ['get /guide'])
+  assert.ok(stack.slice(authAt + 1).every((layer) => layer.route), 'requireAuth 之後應該都是端點')
+  assert.ok(stack.length >= 4)
+})
+
+test('學習手冊 /guide（v31）：不用登入、公開快取；示範牌不含牌義；示範結果和手冊文字一致', async () => {
+  const app = buildThothApp({})
+  await withServer(app, async (base) => {
+    const res = await fetch(`${base}/api/thoth/guide`)
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=300')
+    const body = await res.json()
+    assert.deepEqual(Object.keys(body).sort(), ['astrology', 'cards', 'cases', 'correspondenceCards', 'demos', 'elementRelations', 'planetForces', 'signForces', 'spreads', 'tree'])
+    // 牌義要登入才看得到（v30 D2）：示範牌只給對應
+    for (const card of body.cards) {
+      for (const key of ['meaning', 'blocked', 'celticHints', 'rwsName']) assert.equal(card[key], undefined, `${card.slug}.${key}`)
+      assert.ok(card.correspondenceNote, card.slug)
+    }
+    // 第 2 章逐張說明：78 張都在，照牌號排
+    assert.equal(body.cards.length, 78)
+    assert.deepEqual(body.cards.map((card) => card.id), Array.from({ length: 78 }, (_, i) => i))
+    const bySlug = new Map(body.cards.map((card) => [card.slug, card]))
+    assert.deepEqual(body.correspondenceCards, ['tower', 'cups-05', 'disks-prince'].map((slug) => bySlug.get(slug).id))
+    // 第 5 章：聖杯六拉扯、藝術連通 6—9、聖杯六×圓盤九六合、藝術×圓盤九四分、太陽在射手點亮藝術
+    const { example, lower, center } = body.demos
+    assert.equal(example.question, '這份新工作值得投入嗎？')
+    assert.deepEqual(example.cards.map((c) => c.card.slug), ['art', 'cups-06', 'disks-09'])
+    assert.equal(example.analysis.dignity.cards[1].state, 'mixed')
+    assert.deepEqual(example.analysis.tree.paths.map((p) => [p.number, p.connected]), [[25, true]])
+    assert.deepEqual(example.analysis.aspects.pairs.map((p) => `${p.a}-${p.b}-${p.aspect}`), ['0-2-square', '1-2-sextile'])
+    assert.equal(example.analysis.aspects.stage, 'mutable')
+    assert.equal(example.sky.sun.sign, 'sagittarius')
+    assert.equal(example.sky.sun.decanCard, 'wands-09')
+    // 今日星空的今日旬牌按鈕要拿得到那張牌
+    assert.ok(bySlug.has('wands-09'))
+    assert.deepEqual(example.analysis.sky.links.map((l) => `${l.type}-${l.index}`), ['sign-0'])
+    // 第 3 章：走向偏下、中柱空著
+    assert.equal(lower.analysis.tree.leaning, 'lower')
+    assert.equal(center.analysis.tree.emptyCenter, true)
+    // 案例練習（第 1～4 章文末）：手冊文字依賴的結果
+    const cases = body.cases
+    assert.equal(Object.keys(cases).length, 15)
+    for (const [key, item] of Object.entries(cases)) {
+      assert.ok(['dignity', 'correspondence', 'tree', 'zodiac', 'sky'].includes(item.facet), key)
+      for (const entry of item.reading.cards) assert.ok(bySlug.has(entry.card.slug), `${key}: ${entry.card.slug}`)
+    }
+    const a = (key) => cases[key].reading.analysis
+    assert.equal(a('case-well').dignity.cards[1].state, 'well')
+    assert.equal(a('case-blocked').dignity.cards[1].state, 'blocked')
+    assert.equal(a('case-mediator').dignity.cards[1].state, 'mediator')
+    assert.equal(a('case-major').sky.primary[0].type, 'planet')
+    assert.equal(a('case-major').sky.primary[0].sign, 'scorpio')
+    assert.equal(a('case-minor').sky.links.length, 0)
+    assert.deepEqual(a('case-court').courts.youIndexes, [0])
+    assert.equal(a('case-court').dignity.cards[0].state, 'blocked')
+    assert.equal(a('case-chain').tree.chains.length, 1)
+    assert.deepEqual(a('case-chain').tree.connected, [0, 1])
+    assert.equal(a('case-mercy').tree.dominantPillar, 'mercy')
+    assert.equal(a('case-mercy').tree.pillars.severity, 0)
+    assert.equal(a('case-upper').tree.leaning, 'upper')
+    assert.deepEqual(a('case-merge').aspects.pairs.map((p) => p.aspect), ['conjunction', 'conjunction', 'conjunction'])
+    assert.deepEqual(a('case-opposition').aspects.pairs.map((p) => p.aspect), ['conjunction', 'opposition', 'opposition'])
+    assert.equal(a('case-fixed').aspects.stage, 'fixed')
+    assert.equal(a('case-fixed').aspects.lean, 'tension')
+    assert.deepEqual(a('case-today').sky.primary.map((l) => `${l.type}-${l.index}`), ['todayDecan-1'])
+    assert.equal(a('case-planet').sky.primary[0].retrograde, true)
+    assert.deepEqual(a('case-birth').birth.matches.map((m) => `${m.kind}-${m.index}`), ['decan-1'])
+    assert.equal(a('case-birth').dignity.cards[1].state, 'blocked')
+    // 第 6 章的牌陣清單
+    assert.deepEqual(body.spreads.map((s) => s.key), ['single', 'dignity-3', 'elements-5', 'celtic-cross', 'tree-of-life', 'zodiac-12'])
+  })
 })
 
 test('API 形狀：/cards 回 { cards, suits, astrology, tree }，/spreads 回 { spreads }', async () => {

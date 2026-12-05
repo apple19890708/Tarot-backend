@@ -3,6 +3,7 @@
 // - 柱、層、四界的分布只看小牌（大牌是路徑，橫跨兩個質點）。
 // - 連通：大牌路徑兩端的質點都有小牌落在上面。
 // - 連成一條線：抽到的大牌路徑首尾相接（共用一個質點），至少 chainMinPaths 條。
+// - 走向（leaning）：小牌偏在樹的上半部或下半部；中柱空著（emptyCenter）：兩側柱都有牌、平衡柱幾乎沒有（2026-12-04）。
 const { sephirahByNumber, pathByNumber, PILLARS, TIERS, WORLDS } = require('../../../data/thoth/treeOfLife')
 const { RULES } = require('../../../data/thoth/ruleConfig')
 
@@ -70,8 +71,20 @@ function analyzeTree({ items }) {
     return { index: item.index, number, from, to, litEnds, connected: litEnds.length === 2 }
   })
 
+  // 樹的走向：上半部（1～6，理念與意志）還是下半部（7～10，情感、習慣與現實）
+  const { halfMin, upperRatio, lowerRatio, sideMin, centerMaxRatio } = RULES.tree
+  const upper = minors.filter((item) => item.card.sephirah <= 6).length
+  const lower = minors.length - upper
+  let leaning = null
+  if (upper >= halfMin && upper > minors.length * upperRatio) leaning = 'upper'
+  else if (lower >= halfMin && lower > minors.length * lowerRatio) leaning = 'lower'
+  // 中柱空著：兩側都在用力，中間缺一個調和的核心
+  const emptyCenter = pillars.mercy >= sideMin && pillars.severity >= sideMin && pillars.balance <= minors.length * centerMaxRatio
+
   return {
     minorCount: minors.length,
+    leaning,
+    emptyCenter,
     sephiroth,
     pillars,
     tiers,

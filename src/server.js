@@ -21,6 +21,7 @@ const { createAdminRouter } = require('./routes/admin')
 const { createReadingsRouter } = require('./routes/readings')
 const { createDailyCardRouter } = require('./routes/dailyCard')
 const { createJournalRouter } = require('./routes/journal')
+const { createGuideNotesRouter } = require('./routes/guideNotes')
 const { createNotificationsRouter } = require('./routes/notifications')
 const { createLenormandRouter } = require('./routes/lenormand')
 const { createThothRouter } = require('./routes/thoth')
@@ -200,6 +201,8 @@ app.use('/api/readings', createReadingsRouter({ ensureDatabase, requireAuth, ens
 app.use('/api', createDailyCardRouter({ ensureDatabase, requireAuth, optionalAuth }))
 // 占卜日記（v26 計畫 2）
 app.use('/api', createJournalRouter({ ensureDatabase, requireAuth }))
+// 學習手冊的書籤、畫重點與筆記（2026-12-05）：會員功能，只看得到自己的
+app.use('/api', createGuideNotesRouter({ ensureDatabase, requireAuth }))
 // 通知中心（v26 計畫 5）：鈴鐺的列表、未讀數、已讀、刪除；寫入由 notifier 負責
 app.use('/api', createNotificationsRouter({ ensureDatabase, requireAuth, Notification }))
 // 雷諾曼（v27）：整個 router 只給 admin 與開通 lenormandAccess 的會員；刪除自己的紀錄只要登入

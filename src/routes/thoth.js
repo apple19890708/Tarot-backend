@@ -1,8 +1,10 @@
 // 托特塔羅 API（v30，詳見 doc/v30-thoth-tarot-plan.md 3-1、3-8）。掛在 /api/thoth。
 // 整個 router 先過 requireAuth（D2：開放給所有登入會員，不另設開通權限）：未登入 401、停用的帳號照 requireAuth 既有規則擋。
+// 唯一的例外是 GET /guide（v31 學習手冊，公開），寫在 router.use(requireAuth) 之前，而且不含牌義。
 // 不靠個別端點記得加權限：之後新增的抽牌、紀錄、AI 解讀端點都寫在 router.use(requireAuth) 後面，自動受保護。
 // AI 解讀（階段 8）另外檢查 AI 權限。
 //
+//   GET  /guide     學習手冊（v31，**公開、不用登入**）：速查表、示範牌的對應（不含牌義）、示範的抽牌結果
 //   GET  /cards     78 張牌（對應＋牌義）與對照資料 → { cards, suits, astrology, tree }
 //   GET  /spreads   牌陣定義                         → { spreads }
 //   GET  /sky?at=   今日星空（七顆星、逆行、月相、太陽的旬牌與宮廷範圍）→ 見計畫書 3-14；at 省略時是現在
@@ -33,6 +35,7 @@ const { userCanUseAi } = require('../middleware/auth')
 const { isNarrationAvailable } = require('../services/narrationService')
 const { streamAiResponse, watchClose, endAborted, BUSY_MESSAGE } = require('../services/aiStream')
 const { streamThothNarration } = require('../services/thoth/narration')
+const { buildGuide } = require('../services/thoth/guide')
 const { checkThothNarration } = require('../services/thoth/narrationCheck')
 const { createTarotAiQuota } = require('../services/tarotAiQuota')
 const MarketAiUsage = require('../models/MarketAiUsage')
@@ -128,6 +131,16 @@ function createThothRouter({
     throw new Error('createThothRouter 需要 requireAuth。')
   }
   const router = express.Router()
+
+  // 學習手冊（v31 D1）：公開、不用登入，所以寫在 requireAuth 之前。內容固定，可以給共用快取存
+  // 只給對應與示範結果，不給牌義（buildGuide 的 guideCard 挑欄位）
+  router.get('/guide', (_req, res) => {
+    // 5 分鐘：手冊內容會更新（2026-12-05 加案例時，一天的快取讓瀏覽器一直拿到沒有案例的舊資料）；
+    // 前端每次開頁只抓一次（api/thoth.ts 的記憶體快取），長快取的好處不大
+    res.set('Cache-Control', 'public, max-age=300')
+    res.json(buildGuide())
+  })
+
   router.use(requireAuth)
 
   // 內容只在部署時變（約 90KB gzip）：讓瀏覽器快取一天，少重抓。要登入，所以是 private（不給共用快取存）

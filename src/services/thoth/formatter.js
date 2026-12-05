@@ -1,7 +1,7 @@
 // 托特的中性文字（v30 3-7）：把 engine 的結構化結果組成段落。
 // 只描述牌面與對應，不下「一定會」的結論；不寫正逆位、不寫偉特名稱。
 // 星空只寫優先順序 1 的連結（T7），其餘只在前端黃道輪上標示。
-const { ELEMENTS, PLANETS, signByKey, MODALITIES } = require('../../data/thoth/astrology')
+const { ELEMENTS, PLANETS, signByKey, MODALITIES, ASPECTS } = require('../../data/thoth/astrology')
 const { sephirahByNumber, PILLARS, TIERS, WORLDS } = require('../../data/thoth/treeOfLife')
 const { PLANET_FORCES, SIGN_FORCES } = require('../../data/thoth/ruleConfig')
 const { cardBySlug } = require('../../data/thoth/cards')
@@ -22,6 +22,24 @@ const CONNECTED_LIST_MAX = 2
 const PAIR_EFFECT = { same: '元素同類，彼此加強', friendly: '元素互助，彼此加強', neutral: '元素中性，各自發揮', contrary: '元素相剋，彼此削弱' }
 const PLANET_NEUTRAL_LINE = '行星牌在元素尊貴裡當中性，它的影響看「行星與星座」。'
 const ELEMENT_THEMES = { fire: '意志與行動', water: '情感與關係', air: '思考與溝通', earth: '現實與資源' }
+// 生命之樹的走向與中柱（T5，2026-12-04）
+const TREE_LEANING_LINES = {
+  upper: '小牌多落在樹的上半部（質點 1～6，理念與意志）：事情還在想法和決心的層面，還沒真正落到日常與現實。',
+  lower: '小牌多落在樹的下半部（質點 7～10，情感、習慣與現實）：事情已經落到實際生活，看得到具體的反應。',
+}
+const TREE_EMPTY_CENTER_LINE = '小牌分在慈悲柱和嚴厲柱兩邊，中間的平衡柱幾乎沒有牌：擴張和收斂兩股力量各自用力，缺一個居中調和的核心。'
+// 黃道輪的相位（T4），用詞和前端黃道輪的圖例一致：互助的相位、緊張的相位、同星座
+const TONE_LABELS = { merge: '同星座', support: '互助的相位', tension: '緊張的相位' }
+const TONE_EFFECT = {
+  merge: '力量疊在一起，同一個主題被放大',
+  support: '彼此順著走，一邊能幫上另一邊',
+  tension: '彼此拉扯，需要協調或做取捨',
+}
+// 交給 AI 的圖上補充最多幾條（避免十二張牌陣變成一長串）
+const CHART_SKY_MAX = 4
+const CHART_ASPECT_MAX = 4
+// 相位排序：緊張最需要講清楚，其次同星座、互助
+const TONE_ORDER = ['tension', 'merge', 'support']
 const RETROGRADE_LINE = '逆行讀成這股力量偏向回頭、重新檢視，不是壞事。'
 const MOON_PHASE_ZH = {
   new: '新月', 'waxing-crescent': '眉月', 'first-quarter': '上弦月', 'waxing-gibbous': '盈凸月',
@@ -139,6 +157,8 @@ function treeSection(analysis, items) {
   if (t.dominantPillar) lines.push(`小牌集中在${PILLARS[t.dominantPillar].zh}：偏向${PILLARS[t.dominantPillar].theme}。`)
   if (t.dominantTier) lines.push(`小牌集中在${TIERS[t.dominantTier].zh}：重點在${TIERS[t.dominantTier].theme}。`)
   if (t.dominantWorld) lines.push(`花色集中在${WORLDS[t.dominantWorld].zh}：重點在${WORLDS[t.dominantWorld].theme}。`)
+  if (t.leaning) lines.push(TREE_LEANING_LINES[t.leaning])
+  if (t.emptyCenter) lines.push(TREE_EMPTY_CENTER_LINE)
   // 連通在十張以上的牌陣常出現（凱爾特十字約一半、黃道十二宮七成），文字最多寫 CONNECTED_LIST_MAX 條，其餘在樹圖上標
   const connected = t.paths.filter((x) => x.connected)
   for (const p of connected.slice(0, CONNECTED_LIST_MAX)) {
@@ -179,8 +199,10 @@ function skySection(analysis, items) {
   const lines = s.primary.map((link) => skyLinkLine(link, items))
   if (s.primary.some((link) => link.type === 'retrograde' || (link.type === 'planet' && link.retrograde))) lines.push(RETROGRADE_LINE)
   const rest = s.links.length - s.primary.length
-  if (lines.length === 0) lines.push('這次的牌和今日星空沒有直接的連結。')
-  if (rest > 0) lines.push(`其餘 ${rest} 項和天上星體的對應只在黃道輪上標示。`)
+  // 沒有優先順序 1、但有較弱的連結時，不能說「沒有連結」：AI 會照抄，又同時寫出黃道輪上的連結，前後矛盾（2026-12-04 使用者截圖）
+  if (s.links.length === 0) lines.push('這次的牌和今日星空沒有直接的連結。')
+  else if (lines.length === 0) lines.push('這次沒有最強的星空連結（行星大牌對上那顆星、今日旬牌、逆行）。')
+  if (rest > 0) lines.push(`另有 ${rest} 項較弱的連結（星座裡有星、有星經過旬、守護星逆行等），標在黃道輪上。`)
   return { key: 'sky', title: '今日星空', lines }
 }
 
@@ -284,4 +306,53 @@ function formatThoth(analysis, items, companion = null) {
   return { overview, guidance: buildGuidance(analysis, items), text: { sections } }
 }
 
-module.exports = { formatThoth, STATE_LABELS, RELATION_LABELS }
+// ---- 圖上看得到、但不寫進結論的連結（只交給 AI，2026-12-04）----
+// 結果頁的黃道輪會畫出全部的相位線與星空連結，結論只寫 T7 優先順序 1。
+// AI 解讀的「天時與結構」段要能對照圖，所以把圖上的內容挑重要的交給它：和主牌有關的排前面。
+
+const focusFirst = (x, y) => Number(y.involvesFocus) - Number(x.involvesFocus)
+
+function chartSkyLine(link, items) {
+  const name = nameOf(items, link.index)
+  const bodies = (link.bodies || []).map(planetZh).join('、')
+  if (link.type === 'sign') return `${name}對應${signZh(link.sign)}，今天${bodies}正在${signZh(link.sign)}：這股力量此刻在天上被點亮。`
+  if (link.type === 'decanTransit') return `${bodies}正經過${name}的旬：這張牌的主題這幾天特別容易被碰到。`
+  if (link.type === 'retrograde') return `${name}的${signZh(link.sign)}由${planetZh(link.planet)}守護，${planetZh(link.planet)}正在逆行：背後的推力偏向回頭、重新整理。`
+  if (link.type === 'court') return `今天太陽落在${name}的範圍：這張牌代表的態度和這段時間同步。`
+  return `今天太陽在${name}管的象限裡：較遠的呼應。`
+}
+
+/**
+ * 黃道輪上的星空連結（優先順序 2、3）與牌之間的相位，挑重要的幾條。
+ * @returns {{ sky: string[], aspects: string[] }}
+ */
+function chartNotes(analysis, items) {
+  const focus = focusIndex(items)
+  const skyLinks = analysis.sky.links
+    .filter((link) => link.priority > 1)
+    .map((link) => ({ ...link, involvesFocus: link.index === focus }))
+    .sort((x, y) => focusFirst(x, y) || x.priority - y.priority || x.index - y.index)
+  const sky = skyLinks.slice(0, CHART_SKY_MAX).map((link) => chartSkyLine(link, items))
+  if (skyLinks.length > CHART_SKY_MAX) sky.push(`另有 ${skyLinks.length - CHART_SKY_MAX} 項較弱的星空連結，只在黃道輪上標示。`)
+
+  const aspects = []
+  const pairs = (analysis.aspects?.pairs || [])
+    .map((pair) => ({ ...pair, involvesFocus: pair.a === focus || pair.b === focus }))
+    // 主牌優先，其次緊張（最需要講清楚），再來同星座、互助
+    .sort((x, y) => focusFirst(x, y) || TONE_ORDER.indexOf(x.tone) - TONE_ORDER.indexOf(y.tone) || x.a - y.a || x.b - y.b)
+  for (const pair of pairs.slice(0, CHART_ASPECT_MAX)) {
+    const aspect = ASPECTS.find((x) => x.key === pair.aspect)
+    const at = (index) => `${labelOf(items[index])}${nameOf(items, index)}`
+    aspects.push(`${at(pair.a)}和${at(pair.b)}：${aspect.zh}，${TONE_LABELS[pair.tone]}，${TONE_EFFECT[pair.tone]}。`)
+  }
+  if (pairs.length > CHART_ASPECT_MAX) {
+    const counts = Object.keys(TONE_LABELS)
+      .map((tone) => [tone, pairs.filter((p) => p.tone === tone).length])
+      .filter(([, n]) => n > 0)
+      .map(([tone, n]) => `${TONE_LABELS[tone]} ${n} 組`)
+    aspects.push(`黃道輪上一共 ${pairs.length} 組相位：${counts.join('、')}。`)
+  }
+  return { sky, aspects }
+}
+
+module.exports = { formatThoth, chartNotes, STATE_LABELS, RELATION_LABELS, TONE_LABELS }

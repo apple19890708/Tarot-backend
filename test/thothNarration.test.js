@@ -29,7 +29,7 @@ function readingOf(spreadKey, cardIds, extra = {}, at = DRAWN_AT) {
 
 // ---- 提示內容 ----
 
-test('系統提示：托特專用（沒有正逆位、元素尊貴、托特名稱、對應說白話、星空只當加註、逆行不是壞事、不硬給是非）', () => {
+test('系統提示：托特專用（沒有正逆位、元素尊貴、托特名稱、對應說白話、星空是背景不是判決、逆行不是壞事、不硬給是非）', () => {
   assert.equal(buildThothSystemParts().length, 1)
   assert.match(THOTH_BASE_PROMPT, /沒有正逆位/)
   assert.match(THOTH_BASE_PROMPT, /受阻時/)
@@ -43,6 +43,20 @@ test('系統提示：托特專用（沒有正逆位、元素尊貴、托特名�
   assert.match(THOTH_BASE_PROMPT, /不要把七顆星逐一唸一遍/)
   assert.match(THOTH_BASE_PROMPT, /不要硬給是或否/)
   assert.match(THOTH_BASE_PROMPT, /<question>/)
+  // 天時與結構（2026-12-04）：固定一段、三樣各一兩句、沒有就跳過；用詞和結果頁的圖一致
+  assert.match(THOTH_BASE_PROMPT, /寫一段「天時與結構」/)
+  assert.match(THOTH_BASE_PROMPT, /三樣都沒有可說的，就不寫這一段/)
+  for (const word of ['質點、路徑、連通', '互助的相位、緊張的相位、同星座', '黃道輪上']) assert.ok(THOTH_BASE_PROMPT.includes(word), word)
+  // 寫得詳細（2026-12-04）：每張牌都講到、牌與牌串成故事、建議三到五點、長度依張數
+  assert.match(THOTH_BASE_PROMPT, /每一張牌都要講到/)
+  assert.match(THOTH_BASE_PROMPT, /講牌和牌之間的故事/)
+  assert.match(THOTH_BASE_PROMPT, /建議寫三到五點/)
+  assert.match(THOTH_BASE_PROMPT, /十張以上約 3000 到 4500 字/)
+  assert.doesNotMatch(THOTH_BASE_PROMPT, /不必每張平均分配/)
+  // 天時與結構用條列，三個小項各 3～5 點（2026-12-04 使用者要求）
+  assert.match(THOTH_BASE_PROMPT, /\*\*用條列寫\*\*/)
+  assert.match(THOTH_BASE_PROMPT, /「今日星空」「生命之樹」「黃道輪」三個粗體小項，每項 3 到 5 點/)
+  assert.match(THOTH_BASE_PROMPT, /看到什麼 → 對這個問題代表什麼 → 可以怎麼做/)
   // 系統提示裡的托特牌名要和牌庫一致（改牌名時這裡會提醒）
   for (const id of [1, 8, 10, 11, 14, 20, 21]) assert.ok(THOTH_BASE_PROMPT.includes(cardById.get(id).nameZh), cardById.get(id).nameZh)
 })
@@ -89,6 +103,63 @@ test('使用者訊息：受阻、拉扯才附受阻說法；凱爾特十字附�
   assert.equal(blockedCount, expected)
   // 整體：不附其他面向
   assert.doesNotMatch(message, /^ {2}- (感情|工作|財務|人際|身心)：/m)
+})
+
+test('使用者訊息：七顆星的位置、黃道輪上另外標出的星空連結與相位（主牌優先、緊張優先、最多 4 條）', () => {
+  const reading = readingOf('celtic-cross', [16, 40, 75, 0, 21, 30, 55, 62, 70, 11])
+  const message = buildThothUserMessage({ reading, now: NOW })
+  assert.match(message, /- 七顆星的位置（黃道輪外圈）：太陽 射手座 \d+°、月亮 /)
+  assert.match(message, /土星 牡羊座 \d+°（逆行）/)
+  assert.match(message, /## 黃道輪上另外標出的（寫「天時與結構」時參考）/)
+  // 星空連結：優先順序 2、3 才在這裡（優先順序 1 已經在規則結果的今日星空段）
+  const skyBlock = message.slice(message.indexOf('### 星空連結'), message.indexOf('### 牌與牌的相位'))
+  assert.match(skyBlock, /「慾望」對應獅子座，今天木星正在獅子座/)
+  assert.match(skyBlock, /由土星守護，土星正在逆行/)
+  // 相位：結果（主牌，權重最高）的四組排前面，緊張的先寫；超過 4 組時附總數
+  const aspectLines = message.slice(message.indexOf('### 牌與牌的相位')).split('\n').filter((line) => line.startsWith('- ')).slice(0, 5)
+  assert.equal(aspectLines.length, 5)
+  for (const line of aspectLines.slice(0, 4)) assert.match(line, /結果「慾望」/)
+  assert.match(aspectLines[0], /緊張的相位/)
+  assert.match(aspectLines[4], /黃道輪上一共 \d+ 組相位：/)
+  const total = reading.analysis.aspects.pairs.length
+  assert.ok(aspectLines[4].includes(`一共 ${total} 組`))
+})
+
+test('今日星空段：沒有最強的連結、但有較弱的連結時，不寫「沒有直接的連結」（AI 會照抄而前後矛盾）', () => {
+  // 2026-12-04：太陽在射手座第 2 旬、土星逆行、木星在獅子座。慾望（獅子座）只有較弱的連結
+  const ids = ['lust', 'cups-02', 'wands-02'].map((slug) => cardBySlug.get(slug).id)
+  const reading = readingOf('dignity-3', ids)
+  assert.equal(reading.analysis.sky.primary.length, 0)
+  assert.ok(reading.analysis.sky.links.length > 0)
+  const sky = reading.text.sections.find((s) => s.key === 'sky')
+  assert.ok(sky.lines.includes('這次沒有最強的星空連結（行星大牌對上那顆星、今日旬牌、逆行）。'))
+  assert.ok(!sky.lines.some((line) => line.includes('沒有直接的連結')))
+  const message = buildThothUserMessage({ reading, now: NOW })
+  assert.doesNotMatch(message, /今日星空沒有直接的連結/)
+  assert.match(message, /「慾望」對應獅子座，今天木星正在獅子座/)
+})
+
+test('使用者訊息：愚者（風元素、沒有星座）單張，沒有相位段；沒有任何補充時整段不出現', () => {
+  const reading = readingOf('single', [0])
+  const message = buildThothUserMessage({ reading, now: NOW })
+  assert.doesNotMatch(message, /### 牌與牌的相位/)
+  const hasSecondary = reading.analysis.sky.links.some((link) => link.priority > 1)
+  assert.equal(/## 黃道輪上另外標出的/.test(message), hasSecondary)
+})
+
+test('文字：生命之樹的走向與中柱寫進規則結果（結果頁的判斷依據也看得到），也交給 AI', () => {
+  const ids = (slugs) => slugs.map((slug) => cardBySlug.get(slug).id)
+  const treeLines = (reading) => reading.text.sections.find((s) => s.key === 'tree').lines
+  const upper = readingOf('dignity-3', ids(['wands-02', 'cups-04', 'swords-05']))
+  assert.equal(upper.analysis.tree.leaning, 'upper')
+  assert.ok(treeLines(upper).some((line) => line.includes('樹的上半部')))
+  const lower = readingOf('dignity-3', ids(['wands-07', 'cups-08', 'swords-09']))
+  assert.equal(lower.analysis.tree.leaning, 'lower')
+  assert.ok(treeLines(lower).some((line) => line.includes('樹的下半部')))
+  const center = readingOf('elements-5', ids(['wands-02', 'cups-04', 'swords-03', 'disks-05', 'wands-07']))
+  assert.equal(center.analysis.tree.emptyCenter, true)
+  assert.ok(treeLines(center).some((line) => line.includes('中間的平衡柱幾乎沒有牌')))
+  assert.match(buildThothUserMessage({ reading: center, now: NOW }), /中間的平衡柱幾乎沒有牌/)
 })
 
 test('使用者訊息：單張牌陣附旁邊的今日旬牌；問題是資料，換行與標籤不能偽造段落', () => {

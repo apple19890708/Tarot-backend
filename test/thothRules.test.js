@@ -205,6 +205,26 @@ test('T5 生命之樹：路徑兩端都有小牌＝連通；大牌路徑首尾�
   assert.equal(analyzeTree({ items: itemsOf('dignity-3', ['wands-02', 'wands-05', 'wands-09']) }).dominantWorld, 'wands')
 })
 
+test('T5 走向與中柱：上半部要超過八成、下半部超過六成，都至少 3 張；兩側柱各 2 張以上、平衡柱幾乎沒有＝中柱空著', () => {
+  const tree = (key, slugs) => analyzeTree({ items: itemsOf(key, slugs) })
+  // 上半部（質點 1～6）
+  assert.equal(tree('dignity-3', ['wands-02', 'cups-04', 'swords-05']).leaning, 'upper')
+  assert.equal(tree('elements-5', ['wands-02', 'cups-04', 'swords-05', 'disks-06', 'wands-ace']).leaning, 'upper')
+  assert.equal(tree('elements-5', ['wands-02', 'cups-04', 'swords-05', 'disks-06', 'wands-07']).leaning, null, '4／5 剛好八成，不算超過')
+  assert.equal(tree('dignity-3', ['wands-02', 'cups-04', 'tower']).leaning, null, '只有兩張小牌')
+  // 下半部（質點 7～10）
+  assert.equal(tree('dignity-3', ['wands-07', 'cups-08', 'swords-09']).leaning, 'lower')
+  assert.equal(tree('elements-5', ['wands-07', 'cups-08', 'swords-09', 'disks-10', 'wands-02']).leaning, 'lower')
+  assert.equal(tree('elements-5', ['wands-07', 'cups-08', 'swords-09', 'disks-02', 'wands-03']).leaning, null, '3／5 剛好六成，不算超過')
+  // 中柱：慈悲柱 2、4、7，嚴厲柱 3、5、8，平衡柱 1、6、9、10
+  assert.equal(tree('elements-5', ['wands-02', 'cups-04', 'swords-03', 'disks-05', 'wands-07']).emptyCenter, true)
+  assert.equal(tree('elements-5', ['wands-02', 'cups-04', 'swords-03', 'disks-05', 'wands-06']).emptyCenter, false, '五張小牌時平衡柱一張就不算')
+  assert.equal(tree('elements-5', ['wands-02', 'cups-04', 'swords-03', 'disks-06', 'tower']).emptyCenter, false, '嚴厲柱只有一張')
+  // 十張小牌：平衡柱 1 張（不超過 15%）仍算空著
+  const ten = ['wands-02', 'cups-04', 'swords-07', 'disks-02', 'wands-04', 'cups-03', 'swords-05', 'disks-08', 'wands-03', 'cups-09']
+  assert.equal(tree('celtic-cross', ten).emptyCenter, true)
+})
+
 // ---- T6 宮廷牌 ----
 
 test('T6 宮廷牌：本命旬落在範圍裡＝可能是你自己；交界日的相鄰旬也算；公主只算象限；沒有宮廷牌回 null', () => {

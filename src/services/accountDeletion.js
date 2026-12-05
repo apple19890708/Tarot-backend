@@ -20,6 +20,7 @@ const USER_DATA_MODELS = [
   'MarketAiUsage',
   'DailyCard',
   'JournalEntry',
+  'GuideNote',
   'Notification',
 ]
 
