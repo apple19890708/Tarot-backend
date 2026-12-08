@@ -37,6 +37,8 @@ const { streamAiResponse, watchClose, endAborted, BUSY_MESSAGE } = require('../s
 const { streamThothNarration } = require('../services/thoth/narration')
 const { buildGuide } = require('../services/thoth/guide')
 const { precompressJson, sendPrecompressed } = require('../lib/precompressedJson')
+const { buildGuideReadings } = require('../services/thoth/guideReadings')
+const { createGuestLimiter } = require('../lib/guestLimiter')
 const { checkThothNarration } = require('../services/thoth/narrationCheck')
 const { createTarotAiQuota } = require('../services/tarotAiQuota')
 const MarketAiUsage = require('../models/MarketAiUsage')
@@ -127,6 +129,10 @@ function createThothRouter({
   ai = { isAvailable: isNarrationAvailable, stream: streamThothNarration },
   // 每日次數（和塔羅、雷諾曼共用 tarotAiQuota，kind 是 thoth）；server 傳入同一個實例
   aiQuota = createTarotAiQuota({ Usage: MarketAiUsage }),
+  // 公開的手冊端點（/guide、/guide/readings）每 IP 每分鐘 30 次：不用登入就能一直打，案例集一次約 98KB，
+  // 擋重複下載吃掉傳出流量（2026-12-08 api-reviewer）。這兩條在登入檢查之前，req.auth 沒有值，登入的人也算在內；
+  // 前端每次開頁各抓一次（還有記憶體快取），碰不到
+  guideLimiter = createGuestLimiter({ message: '讀取太頻繁了，請稍後再試。' }),
 }) {
   if (typeof requireAuth !== 'function') {
     throw new Error('createThothRouter 需要 requireAuth。')
@@ -140,7 +146,11 @@ function createThothRouter({
   // 5 分鐘：手冊內容會更新（2026-12-05 加案例時，一天的快取讓瀏覽器一直拿到沒有案例的舊資料）；
   // 前端每次開頁只抓一次（api/thoth.ts 的記憶體快取），並帶 ?v= 版本，長快取的好處不大
   const guidePayload = precompressJson(buildGuide())
-  router.get('/guide', sendPrecompressed(guidePayload, { cacheControl: 'public, max-age=300' }))
+  router.get('/guide', guideLimiter, sendPrecompressed(guidePayload, { cacheControl: 'public, max-age=300' }))
+  // AI 解讀案例集（2026-12-08）：18 篇手寫的範例解讀，幾萬字，讀到這一章才載入，所以不放進 /guide。
+  // 一樣公開、不含牌義、預先壓縮帶 ETag；解讀檔缺了或格式錯，部署啟動時就失敗（services/thoth/guideReadings.js）
+  const readingsPayload = precompressJson(buildGuideReadings())
+  router.get('/guide/readings', guideLimiter, sendPrecompressed(readingsPayload, { cacheControl: 'public, max-age=300' }))
 
   router.use(requireAuth)
 

@@ -325,12 +325,12 @@ test('權限：未登入 401、一般會員與 admin 200（不需開通）、停
   assert.throws(() => createThothRouter({}), /requireAuth/)
 })
 
-test('權限結構：requireAuth 前面只有公開的 GET /guide（v31），其餘端點都排在它後面（新端點寫到前面就會失敗）', () => {
+test('權限結構：requireAuth 前面只有公開的 GET /guide 與 /guide/readings（v31），其餘端點都排在它後面（新端點寫到前面就會失敗）', () => {
   const requireAuth = (_req, _res, next) => next()
   const { stack } = createThothRouter({ requireAuth })
   const authAt = stack.findIndex((layer) => layer.handle === requireAuth)
   const publicRoutes = stack.slice(0, authAt).map((layer) => `${Object.keys(layer.route.methods).join(',')} ${layer.route.path}`)
-  assert.deepEqual(publicRoutes, ['get /guide'])
+  assert.deepEqual(publicRoutes, ['get /guide', 'get /guide/readings'])
   assert.ok(stack.slice(authAt + 1).every((layer) => layer.route), 'requireAuth 之後應該都是端點')
   assert.ok(stack.length >= 4)
 })

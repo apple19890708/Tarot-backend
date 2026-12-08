@@ -14,7 +14,8 @@ const COLORS = ['yellow', 'green', 'blue', 'pink']
 // note：筆記的純文字最多幾個字；noteBytes：有格式的筆記（JSON）最大幾個位元組
 const LIMITS = { quote: 1000, context: 64, label: 100, note: 2000, noteBytes: 16 * 1024 }
 // 每本手冊的章節（和前端 lib/thoth/guideContent 的 GUIDE_CHAPTERS 一致）
-const CHAPTERS = { thoth: ['start', 'elements', 'cards', 'tree', 'zodiac', 'example', 'practice', 'reference'] }
+// practice（解牌的技巧）與 ai-readings（AI 解讀案例集）都是 2026-12-08 加的，排在完整示範之後、速查表之前
+const CHAPTERS = { thoth: ['start', 'elements', 'cards', 'tree', 'zodiac', 'example', 'practice', 'ai-readings', 'reference'] }
 // 每人每本手冊的上限（2026-12-08 審查：列表一次全部回傳，原本 2000 筆 × 每筆最多約 36KB，最壞一次回 70MB 以上）。
 // - 筆數：認真讀完全本也用不到 500 筆，只是擋灌資料
 // - 位元組：所有筆回傳時的 JSON 大小（bytes 欄位）加起來最多 1.5MB，列表的回應最壞也在 2MB 內。
