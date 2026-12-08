@@ -16,7 +16,7 @@ const { validateJournalContent } = require('../services/journalContent')
 const { GUIDES, KINDS, COLORS, LIMITS } = GuideNoteModel
 
 // 每本手冊的章節（和前端 lib/thoth/guideContent 的 GUIDE_CHAPTERS 一致）
-const CHAPTERS = { thoth: ['start', 'elements', 'cards', 'tree', 'zodiac', 'example', 'reference'] }
+const CHAPTERS = { thoth: ['start', 'elements', 'cards', 'tree', 'zodiac', 'example', 'practice', 'reference'] }
 // 一個人一本手冊最多幾筆（認真讀完全本也用不到這麼多，只是擋灌資料）
 const MAX_NOTES_PER_GUIDE = 2000
 

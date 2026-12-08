@@ -69,8 +69,8 @@ test('欄位：不認得的手冊、章節、種類、顏色，空白或太長�
   for (const body of bad) assert.ok(parseCreate(body).error, JSON.stringify(body))
 })
 
-test('章節清單和前端的七章一致；刪帳號會一起刪', () => {
-  assert.deepEqual(CHAPTERS.thoth, ['start', 'elements', 'cards', 'tree', 'zodiac', 'example', 'reference'])
+test('章節清單和前端的八章一致；刪帳號會一起刪', () => {
+  assert.deepEqual(CHAPTERS.thoth, ['start', 'elements', 'cards', 'tree', 'zodiac', 'example', 'practice', 'reference'])
   assert.ok(USER_DATA_MODELS.includes('GuideNote'))
 })
 
