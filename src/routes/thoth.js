@@ -36,6 +36,7 @@ const { isNarrationAvailable } = require('../services/narrationService')
 const { streamAiResponse, watchClose, endAborted, BUSY_MESSAGE } = require('../services/aiStream')
 const { streamThothNarration } = require('../services/thoth/narration')
 const { buildGuide } = require('../services/thoth/guide')
+const { precompressJson, sendPrecompressed } = require('../lib/precompressedJson')
 const { checkThothNarration } = require('../services/thoth/narrationCheck')
 const { createTarotAiQuota } = require('../services/tarotAiQuota')
 const MarketAiUsage = require('../models/MarketAiUsage')
@@ -134,12 +135,12 @@ function createThothRouter({
 
   // 學習手冊（v31 D1）：公開、不用登入，所以寫在 requireAuth 之前。內容固定，可以給共用快取存
   // 只給對應與示範結果，不給牌義（buildGuide 的 guideCard 挑欄位）
-  router.get('/guide', (_req, res) => {
-    // 5 分鐘：手冊內容會更新（2026-12-05 加案例時，一天的快取讓瀏覽器一直拿到沒有案例的舊資料）；
-    // 前端每次開頁只抓一次（api/thoth.ts 的記憶體快取），長快取的好處不大
-    res.set('Cache-Control', 'public, max-age=300')
-    res.json(buildGuide())
-  })
+  // 建立 router 時就組好並壓縮（2026-12-08 審查）：手冊設定有錯在部署啟動時就會失敗，不會等到第一個人打開；
+  // 之後每個請求直接送記憶體裡的 gzip，帶 ETag，過期後重新驗證沒變就回 304（lib/precompressedJson.js）。
+  // 5 分鐘：手冊內容會更新（2026-12-05 加案例時，一天的快取讓瀏覽器一直拿到沒有案例的舊資料）；
+  // 前端每次開頁只抓一次（api/thoth.ts 的記憶體快取），並帶 ?v= 版本，長快取的好處不大
+  const guidePayload = precompressJson(buildGuide())
+  router.get('/guide', sendPrecompressed(guidePayload, { cacheControl: 'public, max-age=300' }))
 
   router.use(requireAuth)
 

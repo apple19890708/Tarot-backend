@@ -2,8 +2,9 @@
 const test = require('node:test')
 const assert = require('node:assert')
 const express = require('express')
+const mongoose = require('mongoose')
 
-const { createGuideNotesRouter, parseCreate, parseNote, CHAPTERS } = require('../src/routes/guideNotes')
+const { createGuideNotesRouter, parseCreate, parseNote, bytesOf, CHAPTERS, MAX_NOTES_PER_GUIDE, MAX_BYTES_PER_GUIDE } = require('../src/routes/guideNotes')
 const { USER_DATA_MODELS } = require('../src/services/accountDeletion')
 
 const OWNER = '507f1f77bcf86cd799439011'
@@ -76,25 +77,64 @@ test('章節清單和前端的八章一致；刪帳號會一起刪', () => {
 
 // ---- API（假資料庫）----
 
-function query(result) {
-  const q = { sort: () => q, limit: () => q, lean: () => Promise.resolve(result) }
+// select：記下要的欄位，lean 時只回那些（確認列表不讀 user、bytes）
+function query(result, calls) {
+  let fields = null
+  const q = {
+    sort: () => q,
+    limit: (n) => {
+      calls.limit = n
+      return q
+    },
+    select: (value) => {
+      fields = value.split(' ')
+      calls.select = value
+      return q
+    },
+    lean: () => Promise.resolve(fields ? result.map((row) => Object.fromEntries(['_id', ...fields].filter((key) => key in row).map((key) => [key, row[key]]))) : result),
+  }
   return q
 }
 
 let nextId = 1
-function fakeModel(rows = []) {
+// onCreate：新增寫入後、再算一次之前呼叫，用來模擬同時送來的另一個請求
+function fakeModel(rows = [], { onCreate } = {}) {
   const match = (row, filter) => Object.entries(filter).every(([key, value]) => String(row[key]) === String(value))
+  const calls = {}
   return {
     rows,
-    find: (filter) => query(rows.filter((row) => match(row, filter))),
+    calls,
+    find: (filter) => query(rows.filter((row) => match(row, filter)), calls),
+    // 只支援 usageOf 的 $match + $group；沒有 bytes 的舊資料用整筆 JSON 大小代替 $bsonSize
+    aggregate: async ([{ $match }, { $group }]) => {
+      // aggregate 不會自動轉型：user 傳字串的話線上永遠對不到，用量算成 0，上限整個失效
+      assert.ok($match.user instanceof mongoose.Types.ObjectId, 'aggregate 的 user 要轉成 ObjectId')
+      assert.ok($group.bytes.$sum.$ifNull, '舊資料沒有 bytes 也要算進去')
+      const mine = rows.filter((row) => match(row, $match))
+      if (!mine.length) return []
+      const bytes = mine.reduce((sum, row) => sum + (row.bytes ?? Buffer.byteLength(JSON.stringify(row))), 0)
+      return [{ _id: null, count: mine.length, bytes }]
+    },
     findOne: async (filter) => {
+      // 和 mongoose 一樣：拿到的是副本，save 才寫回（沒 save 的修改不會留下）
       const row = rows.find((r) => match(r, filter))
-      return row ? Object.assign(row, { async save() { row.updatedAt = new Date() } }) : null
+      if (!row) return null
+      return {
+        ...row,
+        // optimisticConcurrency：讀出之後有人先寫了（__v 不同）就丟 VersionError
+        async save() {
+          const { save: _save, ...data } = this
+          if ((row.__v ?? 0) !== (data.__v ?? 0)) throw Object.assign(new Error('No matching document'), { name: 'VersionError' })
+          Object.assign(row, data, { updatedAt: new Date(), __v: (row.__v ?? 0) + 1 })
+          this.__v = row.__v
+        },
+      }
     },
     countDocuments: async (filter) => rows.filter((row) => match(row, filter)).length,
     create: async (data) => {
-      const row = { _id: `5f0000000000000000000${String(nextId++).padStart(3, '0')}`, createdAt: new Date(), updatedAt: new Date(), ...data }
+      const row = { _id: `5f0000000000000000000${String(nextId++).padStart(3, '0')}`, createdAt: new Date(), updatedAt: new Date(), __v: 0, ...data }
       rows.push(row)
+      await onCreate?.(rows)
       return row
     },
     deleteOne: async (filter) => {
@@ -106,7 +146,7 @@ function fakeModel(rows = []) {
   }
 }
 
-function appWith(GuideNote) {
+function appWith(GuideNote, { readLimiter = (_req, _res, next) => next() } = {}) {
   const app = express()
   app.use(express.json())
   const requireAuth = (req, res, next) => {
@@ -116,7 +156,7 @@ function appWith(GuideNote) {
     next()
   }
   const writeLimiter = (_req, _res, next) => next()
-  app.use('/api', createGuideNotesRouter({ ensureDatabase: () => true, requireAuth, GuideNote, writeLimiter }))
+  app.use('/api', createGuideNotesRouter({ ensureDatabase: () => true, requireAuth, GuideNote, writeLimiter, readLimiter }))
   return app
 }
 
@@ -205,11 +245,213 @@ test('修改：書籤不能上色、顏色要在清單裡、沒東西要改是 4
   })
 })
 
-test('一本手冊最多 2000 筆', async () => {
-  const rows = Array.from({ length: 2000 }, (_, i) => ({ _id: `r${i}`, user: OWNER, guide: 'thoth', createdAt: new Date() }))
+test('一本手冊最多 500 筆（2026-12-08 從 2000 降下來）', async () => {
+  const rows = Array.from({ length: MAX_NOTES_PER_GUIDE }, (_, i) => ({ _id: `r${i}`, user: OWNER, guide: 'thoth', createdAt: new Date(), bytes: 300 }))
+  assert.equal(MAX_NOTES_PER_GUIDE, 500)
   await withServer(appWith(fakeModel(rows)), async (base) => {
-    assert.equal((await fetch(`${base}/api/guide-notes`, send(OWNER, highlight()))).status, 409)
+    const full = await fetch(`${base}/api/guide-notes`, send(OWNER, highlight()))
+    assert.equal(full.status, 409)
+    assert.match((await full.json()).message, /500 筆/)
     // 別人不受影響
     assert.equal((await fetch(`${base}/api/guide-notes`, send(OTHER, highlight()))).status, 201)
   })
+})
+
+// 最壞的一筆：每個欄位都塞滿控制字元（JSON 裡一個字 6 個位元組），筆記 2000 字
+const C = '\u0001'
+const worstNote = () => ({
+  guide: 'thoth',
+  chapter: 'reference',
+  kind: 'highlight',
+  quote: C.repeat(1000),
+  prefix: C.repeat(64),
+  suffix: C.repeat(64),
+  label: C.repeat(100),
+  noteContent: doc(para(text(C.repeat(2000)))),
+})
+
+test('最壞情況：一直塞最大的筆，被 409 擋下時列表回應仍在 2MB 內（原本 2000 筆 × 約 32KB ＝ 60MB 以上）', async () => {
+  const model = fakeModel()
+  await withServer(appWith(model), async (base) => {
+    const one = bytesOf(parseCreate(worstNote()).value)
+    assert.ok(one > 30 * 1024, `一筆 ${one} bytes`)
+    let created = 0
+    for (;;) {
+      const res = await fetch(`${base}/api/guide-notes`, send(OWNER, worstNote()))
+      if (res.status === 409) {
+        assert.match((await res.json()).message, /太多/)
+        break
+      }
+      assert.equal(res.status, 201)
+      created++
+      assert.ok(created < MAX_NOTES_PER_GUIDE, '位元組上限沒有擋下來')
+    }
+    // 存下的 bytes 和實際回傳的大小一致
+    const res = await fetch(`${base}/api/guide-notes?guide=thoth`, { headers: { 'x-user': OWNER } })
+    const raw = Buffer.from(await res.arrayBuffer())
+    const { notes } = JSON.parse(raw)
+    assert.equal(notes.length, created)
+    for (const note of notes) assert.equal(Buffer.byteLength(JSON.stringify(note)), one)
+    assert.ok(raw.length <= 2 * 1024 * 1024, `列表 ${raw.length} bytes`)
+    assert.ok(raw.length > MAX_BYTES_PER_GUIDE - one, '應該塞到接近上限才擋')
+    // 列表不讀、不回傳 user 與 bytes
+    assert.deepEqual(model.calls.select.split(' ').sort(), ['chapter', 'color', 'createdAt', 'guide', 'kind', 'label', 'note', 'noteContent', 'prefix', 'quote', 'suffix', 'updatedAt'])
+    assert.equal(model.calls.limit, MAX_NOTES_PER_GUIDE)
+    assert.equal(notes[0].user, undefined)
+    assert.equal(notes[0].bytes, undefined)
+  })
+})
+
+test('舊資料沒有 bytes 也算進上限；同時送來的請求擠破上限時撤回這一筆', async () => {
+  // 舊資料（2026-12-08 前建立，沒有 bytes）：用整筆大小估
+  // 52 筆 × 約 30KB，再加最大的一筆（約 31KB）就超過 1.5MB
+  const legacy = Array.from({ length: 52 }, (_, i) => ({ _id: `old${i}`, user: OWNER, guide: 'thoth', createdAt: new Date(), quote: C.repeat(5000) }))
+  await withServer(appWith(fakeModel(legacy)), async (base) => {
+    assert.equal((await fetch(`${base}/api/guide-notes`, send(OWNER, worstNote()))).status, 409)
+  })
+
+  // 寫入前檢查通過，但寫入時另一個請求也塞了一大筆：寫完再算一次，超過就刪掉自己這筆
+  const model = fakeModel([], {
+    onCreate: (rows) => {
+      if (rows.length === 1) rows.push({ _id: 'concurrent', user: OWNER, guide: 'thoth', createdAt: new Date(), bytes: MAX_BYTES_PER_GUIDE })
+    },
+  })
+  await withServer(appWith(model), async (base) => {
+    const res = await fetch(`${base}/api/guide-notes`, send(OWNER, highlight()))
+    assert.equal(res.status, 409)
+    assert.deepEqual(model.rows.map((row) => row._id), ['concurrent'])
+  })
+})
+
+test('修改：筆記變長超過上限回 409，內容（含顏色）照舊；變短不擋', async () => {
+  const model = fakeModel()
+  await withServer(appWith(model), async (base) => {
+    const { note } = await (await fetch(`${base}/api/guide-notes`, send(OWNER, highlight({ note: '短' })))).json()
+    assert.equal(model.rows[0].bytes, bytesOf(model.rows[0]))
+    // 其他筆把額度用到只剩一點點
+    model.rows.push({ _id: 'filler', user: OWNER, guide: 'thoth', createdAt: new Date(), bytes: MAX_BYTES_PER_GUIDE - model.rows[0].bytes - 100 })
+    const long = await fetch(`${base}/api/guide-notes/${note.id}`, send(OWNER, { color: 'pink', noteContent: doc(para(text('字'.repeat(500)))) }, 'PATCH'))
+    assert.equal(long.status, 409)
+    assert.equal(model.rows[0].note, '短')
+    assert.equal(model.rows[0].color, 'yellow')
+    assert.equal(model.rows[0].bytes, bytesOf(model.rows[0]))
+    // 改顏色（大小不變或變短）照常
+    assert.equal((await fetch(`${base}/api/guide-notes/${note.id}`, send(OWNER, { color: 'pink', note: '' }, 'PATCH'))).status, 200)
+    assert.equal(model.rows[0].color, 'pink')
+
+    // 寫入時被同時的修改擠破：改回原本的內容
+    model.rows[1].bytes = MAX_BYTES_PER_GUIDE - model.rows[0].bytes - 1000
+    const findOne = model.findOne
+    let saves = 0
+    model.findOne = async (filter) => {
+      const copy = await findOne(filter)
+      const save = copy.save
+      copy.save = async function () {
+        saves++
+        await save.call(this)
+        if (saves === 1) model.rows[1].bytes += 900
+      }
+      return copy
+    }
+    const raced = await fetch(`${base}/api/guide-notes/${note.id}`, send(OWNER, { color: 'green', note: '字'.repeat(100) }, 'PATCH'))
+    assert.equal(raced.status, 409)
+    assert.equal(model.rows[0].note, '')
+    assert.equal(model.rows[0].color, 'pink')
+    assert.equal(model.rows[0].bytes, bytesOf(model.rows[0]))
+    assert.equal(saves, 2)
+  })
+})
+
+test('同一筆同時被改（api-reviewer 2026-12-08）：讀出後被別人先寫了回 409、不寫入；撤回時被改過，只還原筆記、留下對方的顏色', async () => {
+  const model = fakeModel()
+  await withServer(appWith(model), async (base) => {
+    const { note } = await (await fetch(`${base}/api/guide-notes`, send(OWNER, highlight()))).json()
+    const row = model.rows[0]
+    const findOne = model.findOne
+
+    // 1. 只改顏色的請求讀出後，另一個請求先把筆記改長：這次不能用舊的小 bytes 蓋上去
+    model.findOne = async (filter) => {
+      const copy = await findOne(filter)
+      Object.assign(row, { note: '字'.repeat(300), color: 'blue', __v: row.__v + 1 })
+      row.bytes = bytesOf(row)
+      return copy
+    }
+    const stale = await fetch(`${base}/api/guide-notes/${note.id}`, send(OWNER, { color: 'green' }, 'PATCH'))
+    assert.equal(stale.status, 409)
+    assert.match((await stale.json()).message, /重新整理/)
+    assert.equal(row.color, 'blue')
+    assert.equal(row.bytes, bytesOf(row))
+
+    // 2. 筆記改長、寫完發現超過上限；撤回前另一個請求改了顏色：只還原筆記，顏色留給對方
+    model.findOne = findOne
+    model.rows.push({ _id: 'filler', user: OWNER, guide: 'thoth', createdAt: new Date(), bytes: 0 })
+    const before = { note: row.note, bytes: row.bytes }
+    let saves = 0
+    model.findOne = async (filter) => {
+      const copy = await findOne(filter)
+      const save = copy.save
+      copy.save = async function () {
+        saves++
+        if (saves === 2) {
+          // 撤回的那一次：前一刻有人改了顏色
+          Object.assign(row, { color: 'pink', __v: row.__v + 1 })
+        }
+        await save.call(this)
+        if (saves === 1) model.rows[1].bytes = MAX_BYTES_PER_GUIDE
+      }
+      return copy
+    }
+    const grown = await fetch(`${base}/api/guide-notes/${note.id}`, send(OWNER, { note: '字'.repeat(600) }, 'PATCH'))
+    assert.equal(grown.status, 409)
+    model.findOne = findOne
+    assert.equal(row.note, before.note)
+    assert.equal(row.bytes, before.bytes)
+    assert.equal(row.color, 'pink')
+    // 寫入、撤回（版本衝突）、重新讀出後還原
+    assert.equal(saves, 3)
+  })
+})
+
+test('列表有自己的限速（預設每分鐘 30 次，可注入）；章節在 Model 也有 enum', async () => {
+  let reads = 0
+  const readLimiter = (_req, res, next) => (++reads > 2 ? res.status(429).json({ message: '讀取太頻繁了' }) : next())
+  await withServer(appWith(fakeModel(), { readLimiter }), async (base) => {
+    const get = () => fetch(`${base}/api/guide-notes?guide=thoth`, { headers: { 'x-user': OWNER } })
+    assert.equal((await get()).status, 200)
+    assert.equal((await get()).status, 200)
+    assert.equal((await get()).status, 429)
+  })
+  const GuideNote = require('../src/models/GuideNote')
+  const bad = new GuideNote({ user: OWNER, guide: 'thoth', chapter: 'nope', kind: 'bookmark', quote: 'x' })
+  assert.ok(bad.validateSync()?.errors.chapter)
+  const good = new GuideNote({ user: OWNER, guide: 'thoth', chapter: 'tree', kind: 'bookmark', quote: 'x', bytes: 10 })
+  assert.equal(good.validateSync(), undefined)
+})
+
+test('補 bytes 的腳本：試算不寫入；--write 只補沒有 bytes 的；列出超過上限的帳號', async () => {
+  const { backfillGuideNoteBytes } = require('../scripts/backfillGuideNoteBytes')
+  const base = { guide: 'thoth', chapter: 'cards', kind: 'highlight', quote: C.repeat(1000), color: 'yellow', note: '', noteContent: null }
+  const rows = [
+    { _id: 'a', user: OWNER, ...base },
+    { _id: 'b', user: OWNER, ...base, bytes: MAX_BYTES_PER_GUIDE },
+    { _id: 'c', user: OTHER, ...base },
+  ]
+  const updates = []
+  const GuideNote = {
+    find: () => ({ select: () => ({ lean: async () => rows.map((row) => ({ ...row })) }) }),
+    updateOne: async (filter, update) => updates.push({ filter, update }),
+  }
+  const quiet = { log() {} }
+  const dry = await backfillGuideNoteBytes({ GuideNote, dryRun: true, log: quiet })
+  assert.equal(dry.filled, 2)
+  assert.equal(updates.length, 0)
+  // 控制字元在 JSON 裡 6 個位元組：用 JSON 大小補，不是 BSON 估的 1 個位元組
+  const expected = bytesOf(rows[0])
+  assert.ok(expected > 6000)
+  assert.deepEqual(dry.over.map((u) => u.user), [OWNER])
+
+  await backfillGuideNoteBytes({ GuideNote, log: quiet })
+  assert.deepEqual(updates.map((u) => u.filter._id), ['a', 'c'])
+  assert.deepEqual(updates[0].filter.bytes, { $exists: false })
+  assert.equal(updates[0].update.$set.bytes, expected)
 })

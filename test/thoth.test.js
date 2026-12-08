@@ -2,6 +2,8 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const express = require('express')
+const http = require('node:http')
+const zlib = require('node:zlib')
 
 const { cards, cardById, cardBySlug, signOfCard } = require('../src/data/thoth/cards')
 const astro = require('../src/data/thoth/astrology')
@@ -398,6 +400,70 @@ test('學習手冊 /guide（v31）：不用登入、公開快取；示範牌不�
     assert.equal(a('case-birth').dignity.cards[1].state, 'blocked')
     // 第 6 章的牌陣清單
     assert.deepEqual(body.spreads.map((s) => s.key), ['single', 'dignity-3', 'elements-5', 'celtic-cross', 'tree-of-life', 'zodiac-12'])
+  })
+})
+
+// 用 node:http 直接看傳輸的位元組（fetch 會自動解壓縮，量不到 gzip 大小）
+function rawGet(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    http.get(url, { headers }, (res) => {
+      const chunks = []
+      res.on('data', (chunk) => chunks.push(chunk))
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }))
+    }).on('error', reject)
+  })
+}
+
+test('學習手冊 /guide 的傳輸（2026-12-08 審查）：預先壓縮、帶 ETag、沒變回 304；gzip 不超過 35KB', async () => {
+  const app = buildThothApp({})
+  await withServer(app, async (base) => {
+    const url = `${base}/api/thoth/guide?v=1`
+    const zipped = await rawGet(url, { 'Accept-Encoding': 'gzip' })
+    assert.equal(zipped.status, 200)
+    assert.equal(zipped.headers['content-encoding'], 'gzip')
+    assert.equal(zipped.headers['cache-control'], 'public, max-age=300')
+    assert.match(zipped.headers.vary, /Accept-Encoding/i)
+    assert.match(zipped.headers['content-type'], /^application\/json/)
+    assert.equal(Number(zipped.headers['content-length']), zipped.body.length)
+    assert.ok(zipped.body.length < 35 * 1024, `gzip ${zipped.body.length} bytes`)
+    const etag = zipped.headers.etag
+    assert.match(etag, /^"gz-/)
+    // 解壓縮後和 buildGuide() 一樣
+    const { buildGuide } = require('../src/services/thoth/guide')
+    assert.deepEqual(JSON.parse(zlib.gunzipSync(zipped.body)), JSON.parse(JSON.stringify(buildGuide())))
+
+    // 重新驗證：ETag 相同回 304、沒有內容；不同就照常回 200
+    const again = await rawGet(url, { 'Accept-Encoding': 'gzip', 'If-None-Match': etag })
+    assert.equal(again.status, 304)
+    assert.equal(again.body.length, 0)
+    assert.equal(again.headers.etag, etag)
+    assert.equal(again.headers['cache-control'], 'public, max-age=300')
+    assert.equal(again.headers['content-encoding'], undefined)
+    const stale = await rawGet(url, { 'Accept-Encoding': 'gzip', 'If-None-Match': '"gz-old"' })
+    assert.equal(stale.status, 200)
+
+    // 不收 gzip：送原文，ETag 和 gzip 版不同（同一個 ETag 不能對到兩種位元組）
+    const plain = await rawGet(url, { 'Accept-Encoding': 'identity' })
+    assert.equal(plain.status, 200)
+    assert.equal(plain.headers['content-encoding'], undefined)
+    assert.match(plain.headers.etag, /^"id-/)
+    assert.deepEqual(JSON.parse(plain.body), JSON.parse(zlib.gunzipSync(zipped.body)))
+    assert.equal((await rawGet(url, { 'Accept-Encoding': 'identity', 'If-None-Match': etag })).status, 200)
+    assert.equal((await rawGet(url, { 'Accept-Encoding': 'identity', 'If-None-Match': plain.headers.etag })).status, 304)
+
+    // HEAD：標頭和 GET 一樣，沒有內容
+    const head = await new Promise((resolve, reject) => {
+      http.request(url, { method: 'HEAD', headers: { 'Accept-Encoding': 'gzip' } }, (res) => {
+        res.resume()
+        res.on('end', () => resolve(res))
+      }).on('error', reject).end()
+    })
+    assert.equal(head.statusCode, 200)
+    assert.equal(head.headers.etag, etag)
+    assert.equal(Number(head.headers['content-length']), zipped.body.length)
+
+    // fetch（瀏覽器的行為）照樣拿得到 JSON
+    assert.equal((await (await fetch(url)).json()).cards.length, 78)
   })
 })
 
