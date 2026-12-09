@@ -331,9 +331,13 @@ async function resolveContext(context, { userId, user, deps, question = '' }) {
   if (stock) {
     // 股價會變，不共用快取
     personal = true
-    if (deps.canUseStock?.(user) && deps.market?.getStockCard) {
-      const card = await deps.market.getStockCard(stock.code).catch(() => null)
-      parts.push(card ? `正在看的股票：${card.target?.name || ''}（${stock.code}）` : `正在看的股票代號：${stock.code}`)
+    if (deps.canUseStock?.(user) && (deps.market?.resolveTarget || deps.market?.getStockCard)) {
+      // 只要名稱：用本機的股票清單（resolveTarget），不抓日 K 與分析（N7：getStockCard 很重）；要行情時 AI 用 getStockSnapshot
+      const target = deps.market.resolveTarget
+        ? await Promise.resolve(deps.market.resolveTarget(stock.code, 'tw')).catch(() => null)
+        : (await Promise.resolve(deps.market.getStockCard(stock.code)).catch(() => null))?.target
+      const name = target && target.code === stock.code ? target.name : ''
+      parts.push(name ? `正在看的股票：${name}（${stock.code}）` : `正在看的股票代號：${stock.code}`)
     }
   }
 

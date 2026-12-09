@@ -1635,6 +1635,90 @@ test('API：聊天室滿了 409 CONVERSATION_FULL；接續帶著摘要，沒有�
   }
 })
 
+test('API：同時釘選（前面的數量檢查讀到舊的數字）→ 更新後再數，超過就退回（N3）', async () => {
+  const ctx = await createApp()
+  try {
+    const ids = []
+    for (let i = 0; i < LIMITS.pinnedPerUser + 1; i++) ids.push((await newConversation(ctx)).id)
+    for (let i = 0; i < LIMITS.pinnedPerUser; i++) await ctx.call('PATCH', `/conversations/${ids[i]}`, { body: { pinned: true } })
+    // 模擬另一個請求剛好同時釘選：這個請求的事前檢查讀到的是釘滿前的數字
+    const realCount = ctx.Conversation.countDocuments.bind(ctx.Conversation)
+    let stale = true
+    ctx.Conversation.countDocuments = async (filter) => {
+      if (stale && filter?.pinned) {
+        stale = false
+        return LIMITS.pinnedPerUser - 1
+      }
+      return realCount(filter)
+    }
+    const res = await ctx.call('PATCH', `/conversations/${ids.at(-1)}`, { body: { pinned: true } })
+    assert.equal(res.status, 409)
+    assert.equal(res.data.code, 'PIN_LIMIT')
+    assert.equal(ctx.Conversation.rows.filter((row) => row.pinned).length, LIMITS.pinnedPerUser)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API：產生途中使用者改了名 → 自動標題不蓋掉（N8）；標題與問題拿掉雙向覆寫字元（N9）', async () => {
+  const ctx = await createApp({ rounds: [{ text: ['一', '二'], wait: 80 }] })
+  try {
+    const { id } = await newConversation(ctx)
+    const sending = ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '第一個\u202e問題\n第二行' } })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const renamed = await ctx.call('PATCH', `/conversations/${id}`, { body: { title: '我取的\u2066名字\u200f' } })
+    assert.equal(renamed.data.conversation.title, '我取的名字')
+    await sending
+    const row = ctx.Conversation.rows.find((item) => String(item._id) === id)
+    assert.equal(row.title, '我取的名字')
+    const question = ctx.Message.rows.find((item) => item.role === 'user')
+    assert.equal(question.content, '第一個問題\n第二行')
+    // 沒改名的聊天室照樣寫入自動標題（也拿掉雙向覆寫字元）
+    const other = await newConversation(ctx)
+    await ctx.call('POST', `/conversations/${other.id}/messages`, { body: { content: '\u202e元素尊貴是什麼' } })
+    assert.equal(ctx.Conversation.rows.find((item) => String(item._id) === other.id).title, '元素尊貴是什麼')
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('strict 被拒的記錄 1 小時後失效，再試一次 strict（N5）', () => {
+  const { strictRejectedNow, STRICT_RETRY_MS } = require('../src/services/assistant/chat')
+  _strictRejected.clear()
+  const now = 1_000_000
+  _strictRejected.set('test/m', now + STRICT_RETRY_MS)
+  assert.equal(strictRejectedNow('test/m', now + STRICT_RETRY_MS - 1), true)
+  assert.equal(strictRejectedNow('test/m', now + STRICT_RETRY_MS + 1), false)
+  assert.equal(_strictRejected.has('test/m'), false)
+  assert.equal(strictRejectedNow('test/other', now), false)
+  _strictRejected.clear()
+})
+
+test('共用快取：問題或答案有 email、電話、身分證字號不共用（N6）', () => {
+  const { questionCacheable, answerCacheable } = require('../src/services/assistant/cachePolicy')
+  for (const text of ['我的帳號 someone@example.com 登不進去', '電話 0912-345-678 收不到簡訊', '0912345678 是我的手機', 'A123456789 可以登入嗎']) {
+    assert.equal(questionCacheable(text), false, text)
+    assert.equal(answerCacheable(text), false, text)
+  }
+  for (const text of ['元素尊貴是什麼', '每天可以問 30 則嗎', '台積電 2330 的頁面在哪', '托特 78 張牌']) assert.equal(questionCacheable(text), true, text)
+})
+
+test('畫面脈絡附股票：只用 resolveTarget 查名稱，不抓日 K 與分析（N7）', async () => {
+  const deps = {
+    knowledge,
+    canUseStock: () => true,
+    market: {
+      resolveTarget: async (code) => (code === '2330' ? { code: '2330', name: '台積電' } : null),
+      getStockCard: async () => assert.fail('不該抓整張股票卡'),
+    },
+  }
+  const ctx = parseContext({ page: 'market', refs: { stock: { code: '2330' } } }).value
+  const resolved = await resolveContext(ctx, { userId: 'me', user: {}, deps })
+  assert.match(resolved.text, /正在看的股票：台積電（2330）/)
+  const unknown = await resolveContext(parseContext({ page: 'market', refs: { stock: { code: '9999' } } }).value, { userId: 'me', user: {}, deps })
+  assert.match(unknown.text, /正在看的股票代號：9999/)
+})
+
 test('API：列表分頁、釘選另外列、改名、釘選上限、刪除連同訊息', async () => {
   const ctx = await createApp()
   try {

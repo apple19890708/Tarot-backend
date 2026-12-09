@@ -42,6 +42,10 @@ const MESSAGE_NOT_FOUND = '找不到這則訊息，可能已經更新，請重�
 // 同一人上一則還在產生、5 秒內沒有停下來（aiStream 的 BUSY_MESSAGE 寫的是「AI 解讀」，小助手另外寫）
 const BUSY = '上一則還在回答中，請等它完成，或按停止後再送出。'
 const FULL_MESSAGE = '這個聊天室已經很長了，請開新聊天室並接續。'
+// 標題不收的字元：控制字元與雙向覆寫（N9：U+202E 這類可以讓標題在畫面上倒著顯示、偽裝內容）
+const TITLE_STRIP = /[\u0000-\u001f\u007f‎‏‪-‮⁦-⁩]/g
+// 問題保留換行與 tab，只拿掉雙向覆寫與其他控制字元
+const CONTENT_STRIP = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f‎‏‪-‮⁦-⁩]/g
 const PAGE_SIZE = 20
 const MESSAGE_PAGE_SIZE = 30
 // 載入歷史時最多看幾則（還沒併進摘要的）；超過的會在下一次被併進摘要
@@ -151,14 +155,19 @@ function createAssistantRouter({
   // 條件用路由的 userId：查聊天室時有 select 欄位，conversation.user 不在裡面（審查發現：用它會一筆都對不到）。
   // 聊天室已經刪掉（產生途中刪聊天室、刪帳號、超過 200 個被清掉）時回 null（介面 C），呼叫端要把剛寫的訊息刪掉
   async function touchConversation(conversation, userId, { added, tokens, title }) {
-    const set = { lastMessageAt: now() }
-    if (!conversation.title && title) set.title = title.replace(/\s+/g, ' ').trim().slice(0, 20)
     const updated = await Conversation.findOneAndUpdate(
       { _id: conversation._id, user: userId },
-      { $inc: { messageCount: added, tokenEstimate: Math.max(0, Math.round(tokens || 0)) }, $set: set },
+      { $inc: { messageCount: added, tokenEstimate: Math.max(0, Math.round(tokens || 0)) }, $set: { lastMessageAt: now() } },
       { returnDocument: 'after' },
     )
-    return updated || null
+    if (!updated) return null
+    // 預設標題只在「現在還是空的」時寫入（N8：產生途中使用者改了名，不要被自動標題蓋掉）
+    const autoTitle = String(title || '').replace(TITLE_STRIP, '').replace(/\s+/g, ' ').trim().slice(0, 20)
+    if (!updated.title && autoTitle) {
+      const titled = await Conversation.findOneAndUpdate({ _id: conversation._id, user: userId, title: { $in: ['', null] } }, { $set: { title: autoTitle } }, { returnDocument: 'after' })
+      if (titled) return titled
+    }
+    return updated
   }
 
   // 聊天室不在了：這次寫進去的訊息一起刪掉，不留沒有聊天室的訊息（S4）
@@ -278,7 +287,7 @@ function createAssistantRouter({
       const body = req.body || {}
       const set = {}
       if (body.title !== undefined) {
-        const title = typeof body.title === 'string' ? body.title.replace(/[\u0000-\u001f\u007f]/g, '').trim() : ''
+        const title = typeof body.title === 'string' ? body.title.replace(TITLE_STRIP, '').trim() : ''
         if (!title || title.length > LIMITS.titleMax) return res.status(400).json({ message: `標題要 1～${LIMITS.titleMax} 字。` })
         set.title = title
       }
@@ -295,6 +304,14 @@ function createAssistantRouter({
       }
       const updated = await Conversation.findOneAndUpdate({ _id: conversation._id, user: userId }, { $set: set }, { returnDocument: 'after' }).select(CONVERSATION_FIELDS)
       if (!updated) return res.status(404).json({ message: NOT_FOUND })
+      // 同時釘選好幾個（N3）：前面的數量檢查可能都通過；更新後再數一次，超過就把這個退回
+      if (set.pinned && !conversation.pinned) {
+        const pinnedNow = await Conversation.countDocuments({ user: userId, pinned: true })
+        if (pinnedNow > LIMITS.pinnedPerUser) {
+          await Conversation.updateOne({ _id: conversation._id, user: userId }, { $set: { pinned: false } })
+          return res.status(409).json({ code: 'PIN_LIMIT', message: `最多釘選 ${LIMITS.pinnedPerUser} 個聊天室。` })
+        }
+      }
       res.json({ conversation: conversationJSON(updated) })
     } catch (error) {
       next(error)
@@ -321,7 +338,7 @@ function createAssistantRouter({
     let content = null
     if (body.content !== undefined && body.content !== null) {
       if (typeof body.content !== 'string') return { error: '問題格式不正確。' }
-      content = body.content.trim()
+      content = body.content.replace(CONTENT_STRIP, '').trim()
       if (content.length > LIMITS.contentMax) return { error: `問題最多 ${LIMITS.contentMax} 字。` }
       if (!content) content = null
     }

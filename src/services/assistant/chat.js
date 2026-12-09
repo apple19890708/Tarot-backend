@@ -12,8 +12,17 @@ const { SEARCH_MARKER } = require('./prompt')
 // 注意：文件的範例都在 /responses，chat/completions 是否支援要在階段 8 實測時確認（計畫書 2-4）
 const WEB_SEARCH_TOOL = { type: 'openrouter:web_search', parameters: { engine: 'exa', max_results: LIMITS.searchResults, max_uses: 1 } }
 
-// strict 工具被拒絕過的模型（記在記憶體，之後直接用一般版，不再多送一次被拒的請求）
-const strictRejected = new Set()
+// strict 工具被拒絕過的模型（記在記憶體，之後直接用一般版，不再多送一次被拒的請求）。
+// 1 小時後失效再試一次（N5：偶發的 4xx 不要讓之後一直用一般版，直到程序重啟）
+const STRICT_RETRY_MS = 60 * 60 * 1000
+const strictRejected = new Map()
+function strictRejectedNow(model, now = Date.now()) {
+  const until = strictRejected.get(model)
+  if (until === undefined) return false
+  if (until > now) return true
+  strictRejected.delete(model)
+  return false
+}
 // 開始產生前就被拒（HTTP 400／404／422，例如 404「No endpoints found that can handle the requested parameters」），
 // 而且錯誤訊息講的是 strict／schema／工具／參數：當成「不支援 strict」。429、5xx 等其他錯不重送
 const isStrictRejection = (error) =>
@@ -110,7 +119,7 @@ async function runAssistantTurn({
   let usage = null
   let resultModel = model
   let calls = 0
-  let useStrict = strict && !strictRejected.has(model)
+  let useStrict = strict && !strictRejectedNow(model)
   let truncated = false
   if (search) onStatus('上網搜尋中')
 
@@ -150,7 +159,7 @@ async function runAssistantTurn({
         throw error
       }
       console.warn(`小助手：${model} 不接受 strict 工具，改用一般版`)
-      strictRejected.add(model)
+      strictRejected.set(model, Date.now() + STRICT_RETRY_MS)
       useStrict = false
       result = await request()
     }
@@ -217,4 +226,4 @@ async function summarize({ stream, messages, signal, model = ASSISTANT_MODEL, fa
   return { text: text.trim().slice(0, LIMITS.summaryChars), model: result?.model || model, usage: result?.usage || null }
 }
 
-module.exports = { runAssistantTurn, summarize, createMarkerFilter, toCitations, mergeUsage, isStrictRejection, WEB_SEARCH_TOOL, _strictRejected: strictRejected }
+module.exports = { runAssistantTurn, summarize, createMarkerFilter, toCitations, mergeUsage, isStrictRejection, WEB_SEARCH_TOOL, STRICT_RETRY_MS, strictRejectedNow, _strictRejected: strictRejected }

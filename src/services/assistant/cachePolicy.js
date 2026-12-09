@@ -12,19 +12,21 @@ const TIME_WORDS =
 const SKY_WORDS = /旬牌|逆行|水逆|停滯|月相|新月|滿月|上弦|下弦|星空/
 // 具體日期與星期（「12 月 9 日」「2026-12-09」「12/9」「星期三」）
 const DATE_PATTERN = /\d{1,4}\s*年\s*\d{1,2}\s*月|\d{1,2}\s*月\s*\d{1,2}\s*[日號]|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\b\d{1,2}\/\d{1,2}\b|星期[一二三四五六日天]|禮拜[一二三四五六日天]|週[一二三四五六日]/
+// 個人資訊（N6）：email、電話（8 位以上數字或 09xx-xxx-xxx）、身分證字號。人名分辨不出來，隱私權政策另外寫明
+const PERSONAL_PATTERN = /[\w.+-]+@[\w-]+\.[\w.-]+|\d{8,}|09\d{2}[-\s]?\d{3}[-\s]?\d{3}|[A-Z][12]\d{8}/i
 // 答案裡的時間詞只看明確指「當下」的（「目前」「最近」在功能說明裡很常見，不算）
 const ANSWER_TIME_WORDS = /今天|今日|今晚|明天|昨天|本週|本周|這週|這周|下週|下周|本月|這個月|下個月/
 
 // 問題可以用共用快取（讀或寫）：沒有時間詞、星空主題、日期
 function questionCacheable(question) {
   const text = String(question || '')
-  return !TIME_WORDS.test(text) && !SKY_WORDS.test(text) && !DATE_PATTERN.test(text)
+  return !TIME_WORDS.test(text) && !SKY_WORDS.test(text) && !DATE_PATTERN.test(text) && !PERSONAL_PATTERN.test(text)
 }
 
 // 答案可以存進共用快取：沒有日期、當下的時間詞、星空主題
 function answerCacheable(answer) {
   const text = String(answer || '')
-  return !ANSWER_TIME_WORDS.test(text) && !SKY_WORDS.test(text) && !DATE_PATTERN.test(text)
+  return !ANSWER_TIME_WORDS.test(text) && !SKY_WORDS.test(text) && !DATE_PATTERN.test(text) && !PERSONAL_PATTERN.test(text)
 }
 
 // 內容版本：任何一段變了，雜湊就不同（只算一次）
@@ -36,4 +38,4 @@ function contentVersion(parts) {
 
 const cacheKey = (question, scope, version = '') => crypto.createHash('sha256').update(`v2|${version}|${normalizeQuestion(question)}|${scope}`).digest('hex')
 
-module.exports = { TIME_WORDS, SKY_WORDS, DATE_PATTERN, questionCacheable, answerCacheable, contentVersion, cacheKey }
+module.exports = { TIME_WORDS, SKY_WORDS, DATE_PATTERN, PERSONAL_PATTERN, questionCacheable, answerCacheable, contentVersion, cacheKey }
