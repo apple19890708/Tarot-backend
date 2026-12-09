@@ -210,9 +210,13 @@ function createKnowledge({ siteHelpText = null, guideDir = GUIDE_DIR, glossary =
     return { id: entry.id, answer: glossaryAnswer(entry) }
   }
 
+  // 內容版本（共用快取的 key 用）：功能說明、手冊、名詞任何一段改了就不同
+  const version = require('./cachePolicy').contentVersion([siteHelp, guide, fixed.glossary])
+
   return {
     siteHelp,
     guide,
+    version,
     searchSiteHelp: (query, options) => searchSections(siteHelp, query, options),
     searchGuide: (query, options) => searchSections(guide, query, options),
     guideSections: (chapter) => guide.filter((section) => section.chapter === chapter),

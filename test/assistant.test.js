@@ -206,7 +206,7 @@ const USERS = {
   admin: { userId: '64b000000000000000000004', role: 'admin', aiAccess: false },
 }
 
-async function createApp({ rounds = [{ text: ['好的，', '這是回答。'] }], budgets = { site: 5, user: 1 }, records = {}, market = null, aiAvailable = true } = {}) {
+async function createApp({ rounds = [{ text: ['好的，', '這是回答。'] }], budgets = { site: 5, user: 1 }, records = {}, market = null, aiAvailable = true, knowledgeOptions = null } = {}) {
   const clock = createClock()
   const Conversation = createFakeModel({ clock })
   const Message = createFakeModel({ clock })
@@ -245,7 +245,7 @@ async function createApp({ rounds = [{ text: ['好的，', '這是回答。'] }]
       AnswerCache,
       quota,
       ai: { isAvailable: () => aiAvailable, stream },
-      knowledge,
+      knowledge: knowledgeOptions ? createKnowledge({ siteHelpText: SITE_HELP, glossary: GLOSSARY_FIXTURE, ...knowledgeOptions }) : knowledge,
       records: tracked,
       market,
       now: () => new Date(clock()),
@@ -1243,33 +1243,79 @@ test('API：工具呼叫走完整流程——status 事件、getMyRecord 只查�
 })
 
 test('API：共用快取——公開內容的第一個問題存 7 天，別人在新聊天室問同樣的問題直接回、不扣次數', async () => {
-  const ctx = await createApp({ rounds: [{ toolCalls: [{ id: 'g', name: 'searchGuide', arguments: '{"query":"今日旬牌"}' }] }, { text: ['手冊裡的說明……'] }] })
+  const ctx = await createApp({ rounds: [{ toolCalls: [{ id: 'g', name: 'searchGuide', arguments: '{"query":"元素尊貴"}' }] }, { text: ['手冊裡的說明……'] }] })
   try {
     const context = { page: 'thoth-guide-chapter', refs: { guide: { chapter: 'zodiac' } } }
     const a = await newConversation(ctx)
-    await ctx.call('POST', `/conversations/${a.id}/messages`, { body: { content: '旬牌和本命旬差在哪？', context } })
+    await ctx.call('POST', `/conversations/${a.id}/messages`, { body: { content: '元素尊貴和受阻差在哪？', context } })
     assert.equal(ctx.AnswerCache.rows.length, 1)
     assert.equal(ctx.AnswerCache.rows[0].question, undefined, '不存問題原文')
     assert.ok(ctx.AnswerCache.rows[0].expireAt.getTime() - Date.now() > 6 * 86_400_000)
     const b = await newConversation(ctx, 'other')
-    const res = await ctx.call('POST', `/conversations/${b.id}/messages`, { user: 'other', body: { content: '旬牌和本命旬差在哪', context } })
+    const res = await ctx.call('POST', `/conversations/${b.id}/messages`, { user: 'other', body: { content: '元素尊貴和受阻差在哪', context } })
     assert.equal(res.data.at(-1).message.source, 'cache')
     assert.equal(res.data.at(-1).message.content, '手冊裡的說明……')
     assert.equal(ctx.stream.calls.length, 2)
     assert.equal(ctx.Usage.rows.filter((row) => String(row.user) === USERS.other.userId).length, 0)
     // 不同頁面（位置不同）不共用
     const c = await newConversation(ctx, 'other')
-    await ctx.call('POST', `/conversations/${c.id}/messages`, { user: 'other', body: { content: '旬牌和本命旬差在哪', context: { page: 'thoth' } } })
+    await ctx.call('POST', `/conversations/${c.id}/messages`, { user: 'other', body: { content: '元素尊貴和受阻差在哪', context: { page: 'thoth' } } })
     assert.equal(ctx.stream.calls.length, 3)
     // 第二個問題（依賴前文）不查也不存快取
     await ctx.call('POST', `/conversations/${a.id}/messages`, { body: { content: '那第二個呢？', context } })
     assert.equal(ctx.AnswerCache.rows.length, 2, '只有第一則會存（a 的第一題、c 的第一題）')
     // 第二則以後：聊天室的計數器確實有更新（真的資料庫上 select 不含 user 也要更新得到）
     assert.equal(ctx.Conversation.rows.find((row) => String(row._id) === a.id).messageCount, 4)
-    // 講到「現在」的問題不進快取（系統提示有現在時間，答案會過時）
-    const d = await newConversation(ctx, 'other')
-    await ctx.call('POST', `/conversations/${d.id}/messages`, { user: 'other', body: { content: '這週的旬牌是哪張', context } })
+    // 講到「現在」、星空主題的問題不進快取（系統提示有現在時間，答案會過時）
+    for (const question of ['這週的旬牌是哪張', '旬牌和本命旬差在哪', '下個月有逆行嗎', '元素尊貴明年會變嗎']) {
+      const d = await newConversation(ctx, 'other')
+      await ctx.call('POST', `/conversations/${d.id}/messages`, { user: 'other', body: { content: question, context } })
+    }
     assert.equal(ctx.AnswerCache.rows.length, 2)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('共用快取的判斷：時間詞、星空主題、日期的問題與答案不存；內容版本不同 key 就不同', () => {
+  const { questionCacheable, answerCacheable, cacheKey, contentVersion } = require('../src/services/assistant/cachePolicy')
+  for (const question of ['下週適合抽牌嗎', '下個月的旬牌', '明年', '今年有什麼新功能', '這週', '水星逆行是什麼', '月相怎麼看', '今日星空在哪看', '12 月 9 日的牌', '2026-12-09', '星期三']) {
+    assert.equal(questionCacheable(question), false, question)
+  }
+  for (const question of ['怎麼換牌陣', '元素尊貴和受阻差在哪', 'AI 解讀一天幾次', '怎麼刪除帳號', '戀人牌是什麼意思']) {
+    assert.equal(questionCacheable(question), true, question)
+  }
+  assert.equal(answerCacheable('今天太陽走在魔羯座第一旬。'), false)
+  assert.equal(answerCacheable('12 月 9 日是…'), false)
+  assert.equal(answerCacheable('現在水星逆行中。'), false)
+  assert.equal(answerCacheable('目前網站支援三種牌組，每天可以問 30 則。'), true)
+  // 內容一改，key 就不同（舊答案不再命中）
+  const v1 = contentVersion(['提示', '說明'])
+  const v2 = contentVersion(['提示', '說明改了'])
+  assert.notEqual(v1, v2)
+  assert.notEqual(cacheKey('怎麼換牌陣', 'home', v1), cacheKey('怎麼換牌陣', 'home', v2))
+  assert.equal(cacheKey('怎麼換牌陣？', 'home', v1), cacheKey('怎麼換牌陣', 'home', v1))
+})
+
+test('API：共用快取——答案有日期或星空主題的不存；功能說明改了舊答案不再命中', async () => {
+  const ctx = await createApp({ rounds: [{ text: ['今天是 12 月 9 日，你可以…'] }, { text: ['到結果頁按「換牌陣」。'] }, { text: ['新的說明'] }] })
+  try {
+    let conversation = await newConversation(ctx)
+    await ctx.call('POST', `/conversations/${conversation.id}/messages`, { body: { content: '怎麼開始' } })
+    assert.equal(ctx.AnswerCache.rows.length, 0, '答案有日期：不存')
+    conversation = await newConversation(ctx)
+    await ctx.call('POST', `/conversations/${conversation.id}/messages`, { body: { content: '怎麼換牌陣' } })
+    assert.equal(ctx.AnswerCache.rows.length, 1)
+    // 同一份快取資料，換成內容不同的功能說明（部署了新版）：不再命中
+    const edited = await createApp({ rounds: [{ text: ['新的說明'] }], knowledgeOptions: { siteHelpText: SITE_HELP.replace('##', '## 新主題\n關鍵詞：新\n新的內容\n\n##') } })
+    try {
+      edited.AnswerCache.rows.push(...ctx.AnswerCache.rows)
+      const other = await newConversation(edited, 'other')
+      const res = await edited.call('POST', `/conversations/${other.id}/messages`, { user: 'other', body: { content: '怎麼換牌陣' } })
+      assert.equal(res.data.at(-1).message.source, 'ai')
+    } finally {
+      await edited.close()
+    }
   } finally {
     await ctx.close()
   }
@@ -1339,9 +1385,15 @@ test('API：聊天室滿了 409 CONVERSATION_FULL；接續帶著摘要，沒有�
     const next = await newConversation(ctx, 'member', { continueFrom: old.id })
     assert.equal(next.continuedFrom, old.id)
     assert.match(ctx.Conversation.rows[1].summary, /使用者問：第一題/)
+    // 有 AI 摘要時：摘要＋摘要之後最近的原文節錄（M2：原本只帶摘要，最近的對話整段漏掉）
     ctx.Conversation.rows[0].summary = '- AI 摘要'
+    ctx.Conversation.rows[0].summaryUpTo = ctx.Message.rows[0].createdAt
     await newConversation(ctx, 'member', { continueFrom: old.id })
-    assert.equal(ctx.Conversation.rows[2].summary, '- AI 摘要')
+    const summary = ctx.Conversation.rows[2].summary
+    assert.match(summary, /^- AI 摘要\n\n最近的對話：/)
+    assert.match(summary, /小助手答：好的，這是回答。/)
+    // 已經併進摘要的那則問題不重複放
+    assert.doesNotMatch(summary, /使用者問：第一題/)
   } finally {
     await ctx.close()
   }

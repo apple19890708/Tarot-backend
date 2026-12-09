@@ -12,7 +12,6 @@
 // 讀、改名、刪除只要登入：被收回 AI 權限的人仍然看得到、刪得掉自己的紀錄。
 // 送出問題的順序（CLAUDE.md、aiStream.js）：一開始 watchClose → 驗證 → 固定答案／共用快取（不扣次數）→
 // 上鎖（同一人所有聊天室一把）→ 檢查每日次數與月預算 → 呼叫 AI 前再確認沒有中斷 → streamAiResponse（中斷停止計費、出錯退還）。
-const crypto = require('crypto')
 const express = require('express')
 const mongoose = require('mongoose')
 const { rateLimit } = require('express-rate-limit')
@@ -27,12 +26,15 @@ const { streamAiResponse, watchClose, endAborted, BUSY_MESSAGE } = require('../s
 const { startNdjson } = require('../lib/ndjsonStream')
 const { LIMITS } = require('../services/assistant/config')
 const { createAssistantQuota } = require('../services/assistant/quota')
-const { createKnowledge, normalizeQuestion } = require('../services/assistant/knowledge')
+const { createKnowledge } = require('../services/assistant/knowledge')
 const { parseContext, resolveContext, cacheScopeOf, isRecordId, storedRefs, contextFromStored } = require('../services/assistant/context')
 const { createToolRunner, PUBLIC_TOOLS } = require('../services/assistant/tools')
 const { runAssistantTurn, summarize } = require('../services/assistant/chat')
 const { buildSystemMessage, buildSummaryMessages } = require('../services/assistant/prompt')
 const { estimateTokens, splitHistory, toChatMessages, conversationState, fallbackSummary } = require('../services/assistant/history')
+const { questionCacheable, answerCacheable, contentVersion, cacheKey } = require('../services/assistant/cachePolicy')
+const { SYSTEM_PROMPT } = require('../services/assistant/prompt')
+const { ASSISTANT_MODEL } = require('../services/assistant/config')
 
 const AI_DENIED = 'AI 小助手需要管理者開通 AI 權限，請聯絡管理者。'
 const NOT_FOUND = '找不到這個聊天室。'
@@ -42,8 +44,6 @@ const PAGE_SIZE = 20
 const MESSAGE_PAGE_SIZE = 30
 // 載入歷史時最多看幾則（還沒併進摘要的）；超過的會在下一次被併進摘要
 const HISTORY_LOAD = 80
-// 問題講到「現在」的不放共用快取：系統提示有現在時間，答案隔天就過時（例：「這週的旬牌是哪張」）
-const TIME_WORDS = /今天|今日|現在|目前|最新|最近|本週|這週|這禮拜|本月|這個月|今年|明天|昨天|剛剛/
 
 const CONVERSATION_FIELDS = 'title pinned messageCount tokenEstimate lastMessageAt createdAt continuedFrom summary summaryUpTo'
 const MESSAGE_FIELDS = 'conversation role content contextLabel citations searchedAt tools status source suggestSearch createdAt'
@@ -108,8 +108,6 @@ function decodeCursor(raw) {
   return { at: new Date(time), id }
 }
 
-const cacheKey = (question, scope) => crypto.createHash('sha256').update(`v1|${normalizeQuestion(question)}|${scope}`).digest('hex')
-
 /**
  * 依賴都可以注入，測試不必連資料庫、絕不呼叫 OpenRouter：
  *   ai.stream 是 streamChat 形狀的函式（測試給假串流）；records、findTarotCard、market 由 server.js 接上
@@ -136,6 +134,8 @@ function createAssistantRouter({
   router.use(requireAuth)
 
   const deps = { knowledge, records, findTarotCard, market, canUseStock, now }
+  // 共用快取的內容版本：提示詞、功能說明、名詞、手冊、模型任何一個改了，舊答案就不再命中（S1）
+  const cacheVersion = contentVersion([SYSTEM_PROMPT, knowledge.version || '', ASSISTANT_MODEL])
 
   const requireAi = (req, res, next) => (userCanUseAi(req.user) ? next() : res.status(403).json({ message: AI_DENIED }))
 
@@ -221,12 +221,13 @@ function createAssistantRouter({
         const source = await findOwnConversation(body.continueFrom, userId)
         if (!source) return res.status(404).json({ message: NOT_FOUND })
         continuedFrom = source._id
-        summary = source.summary || ''
-        // 來源還沒有 AI 摘要（短聊天室）：用最近幾則的節錄，不花錢
-        if (!summary) {
-          const recent = await Message.find({ conversation: source._id, user: userId }).sort({ createdAt: -1, _id: -1 }).limit(10).select('role content').lean()
-          summary = fallbackSummary(recent.reverse())
-        }
+        // 來源的 AI 摘要只涵蓋到 summaryUpTo；之後最近的原文（最多 10 則）節錄接在後面，不花錢。
+        // 沒有摘要（短聊天室）就只有節錄（M2：原本有摘要時只帶摘要，最近的對話整段漏掉）
+        const recentFilter = { conversation: source._id, user: userId }
+        if (source.summary && source.summaryUpTo) recentFilter.createdAt = { $gt: source.summaryUpTo }
+        const recent = await Message.find(recentFilter).sort({ createdAt: -1, _id: -1 }).limit(10).select('role content').lean()
+        const excerpt = fallbackSummary(recent.reverse())
+        summary = [source.summary, excerpt && source.summary ? `最近的對話：\n${excerpt}` : excerpt].filter(Boolean).join('\n\n')
       }
       const conversation = await Conversation.create({ user: userId, summary, continuedFrom, lastMessageAt: now() })
       await trimConversations(userId)
@@ -415,9 +416,10 @@ function createAssistantRouter({
         !conversation.summary &&
         !conversation.continuedFrom &&
         question.length <= LIMITS.cacheQuestionMax &&
-        !TIME_WORDS.test(question)
+        // 講到時間、日期、星空（旬牌、逆行、月相）的不共用：系統提示有現在時間，答案很快過時
+        questionCacheable(question)
       if (cacheable) cacheable = !(await Message.findOne({ conversation: conversation._id, user: userId }).select('_id'))
-      const key = cacheable ? cacheKey(question, scope) : null
+      const key = cacheable ? cacheKey(question, scope, cacheVersion) : null
       if (key) {
         const hit = await Promise.resolve(AnswerCache.findOne({ key, expireAt: { $gt: now() } })).catch(() => null)
         if (hit?.answer) {
@@ -607,7 +609,8 @@ function createAssistantRouter({
         if (turn.citations.length) writeEvent({ type: 'citations', items: turn.citations, searchedAt })
         const saved = await saveReply({ status: 'complete', content: text })
         // 只用公開工具、沒有建議上網查的回答才放進共用快取
-        if (saved?.reply && key && !history.length && !turn.suggestSearch && !turn.truncated && turn.toolsUsed.every((name) => PUBLIC_TOOLS.has(name))) {
+        // 答案裡有日期、當下的時間詞或星空主題的也不存（S1）
+        if (saved?.reply && key && !history.length && !turn.suggestSearch && !turn.truncated && answerCacheable(saved.reply.content) && turn.toolsUsed.every((name) => PUBLIC_TOOLS.has(name))) {
           const expireAt = new Date(now().getTime() + LIMITS.cacheDays * 86_400_000)
           void Promise.resolve(
             AnswerCache.updateOne({ key }, { $setOnInsert: { key, answer: saved.reply.content, tools: turn.toolsUsed, expireAt } }, { upsert: true }),
@@ -633,4 +636,4 @@ function createAssistantRouter({
   return router
 }
 
-module.exports = { createAssistantRouter, conversationJSON, messageJSON, encodeCursor, decodeCursor, cacheKey }
+module.exports = { createAssistantRouter, conversationJSON, messageJSON, encodeCursor, decodeCursor }
