@@ -22,7 +22,7 @@ const AnswerCacheModel = require('../models/AssistantAnswerCache')
 const MarketAiUsage = require('../models/MarketAiUsage')
 const { userCanUseAi } = require('../middleware/auth')
 const { isNarrationAvailable, streamChat } = require('../services/narrationService')
-const { streamAiResponse, watchClose, endAborted, BUSY_MESSAGE } = require('../services/aiStream')
+const { streamAiResponse, watchClose, endAborted } = require('../services/aiStream')
 const { startNdjson } = require('../lib/ndjsonStream')
 const { LIMITS } = require('../services/assistant/config')
 const { createAssistantQuota } = require('../services/assistant/quota')
@@ -37,8 +37,10 @@ const { SYSTEM_PROMPT } = require('../services/assistant/prompt')
 const { ASSISTANT_MODEL } = require('../services/assistant/config')
 
 const AI_DENIED = 'AI 小助手需要管理者開通 AI 權限，請聯絡管理者。'
-const NOT_FOUND = '找不到這個聊天室。'
-const MESSAGE_NOT_FOUND = '找不到這則訊息。'
+const NOT_FOUND = '找不到這個聊天室，可能已經刪除，請重新整理。'
+const MESSAGE_NOT_FOUND = '找不到這則訊息，可能已經更新，請重新整理。'
+// 同一人上一則還在產生、5 秒內沒有停下來（aiStream 的 BUSY_MESSAGE 寫的是「AI 解讀」，小助手另外寫）
+const BUSY = '上一則還在回答中，請等它完成，或按停止後再送出。'
 const FULL_MESSAGE = '這個聊天室已經很長了，請開新聊天室並接續。'
 const PAGE_SIZE = 20
 const MESSAGE_PAGE_SIZE = 30
@@ -429,12 +431,16 @@ function createAssistantRouter({
         }
       }
 
-      if (!ai.isAvailable()) return res.status(503).json({ code: 'AI_UNAVAILABLE', message: 'AI 小助手尚未設定（缺少 OPENROUTER_API_KEY）。' })
+      // 不把環境變數名稱給一般使用者看（log 才寫）
+      if (!ai.isAvailable()) {
+        console.error('AI 小助手尚未設定 OPENROUTER_API_KEY')
+        return res.status(503).json({ code: 'AI_UNAVAILABLE', message: 'AI 小助手暫時無法使用，請稍後再試，或聯絡管理者。' })
+      }
 
       // 同一人同時只能一個：先上鎖再檢查次數；新請求取代同一人進行中的舊請求，拿不到才 409
       if (!(await quota.takeOver(userId, controller))) {
         if (controller.signal.aborted) endAborted(res)
-        else res.status(409).json({ code: 'BUSY', message: BUSY_MESSAGE })
+        else res.status(409).json({ code: 'BUSY', message: BUSY })
         return
       }
       try {

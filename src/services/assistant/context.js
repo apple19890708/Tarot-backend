@@ -28,7 +28,7 @@ const PAGE_LABELS = Object.freeze({
   'thoth-guide': '托特學習手冊（目錄）',
   'thoth-guide-chapter': '托特學習手冊',
   account: '帳號設定',
-  assistant: 'AI 小助手的歷史紀錄',
+  assistant: 'AI 小助手的所有聊天室',
   privacy: '隱私權政策',
 })
 

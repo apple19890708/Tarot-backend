@@ -961,6 +961,21 @@ test('API：驗證——空白、超過 1000 字、錯的 context 回 400；AI �
   }
 })
 
+test('用語統一（2026-12-09 使用者決定）：「再試一次」「明天 0:00」「所有聊天室」；錯誤訊息不出現環境變數名稱', () => {
+  const { MESSAGES } = require('../src/services/assistant/quota')
+  for (const text of [MESSAGES.daily(30), MESSAGES.search(5)]) assert.match(text, /台灣時間明天 0:00 恢復/)
+  for (const text of [MESSAGES.site, MESSAGES.user]) assert.match(text, /下個月 1 日 0:00 恢復/)
+  const route = fs.readFileSync(path.join(__dirname, '../src/routes/assistant.js'), 'utf8')
+  assert.doesNotMatch(route, /按重新產生再試/)
+  assert.match(route, /可以按「再試一次」/)
+  assert.doesNotMatch(route, /message: 'AI 小助手尚未設定（缺少 OPENROUTER_API_KEY）/)
+  const help = fs.readFileSync(path.join(__dirname, '../src/data/assistant/siteHelp.md'), 'utf8')
+  assert.match(help, /「所有聊天室」頁（\/assistant）/)
+  assert.doesNotMatch(help, /全部紀錄|歷史紀錄頁/)
+  const { PAGE_LABELS } = require('../src/services/assistant/context')
+  assert.equal(PAGE_LABELS.assistant, 'AI 小助手的所有聊天室')
+})
+
 test('API：每日次數用完 429 DAILY_LIMIT（附 usage），月預算到了 503 BUDGET_PAUSED；都不呼叫 AI', async () => {
   const ctx = await createApp()
   try {
@@ -971,6 +986,14 @@ test('API：每日次數用完 429 DAILY_LIMIT（附 usage），月預算到了 
     assert.equal(res.status, 429)
     assert.equal(res.data.code, 'DAILY_LIMIT')
     assert.equal(res.data.usage.remaining, 0)
+    // 使用者決定（2026-12-09）：白話、附恢復時間，並說明問名詞仍然可以
+    assert.match(res.data.message, /今天的 30 則已經用完，台灣時間明天 0:00 恢復/)
+    assert.match(res.data.message, /直接問名詞/)
+    // 次數用完：輸入框照常可用，問名詞照樣回固定答案（比對在檢查次數之前）
+    const noun = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '逆行是什麼意思' } })
+    assert.equal(noun.status, 200)
+    assert.equal(noun.data.at(-1).message.source, 'site')
+    assert.equal(ctx.stream.calls.length, 0)
     ctx.Usage.rows.splice(0)
     await ctx.Usage.create({ user, kind: 'assistant', cost: 2 })
     res = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '你好' } })
