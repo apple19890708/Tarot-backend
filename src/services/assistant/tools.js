@@ -212,7 +212,8 @@ function createToolRunner({ deps, userId, user, contextRecord = null }) {
 
   // 回傳 { name, content }；參數壞掉、工具不存在、執行失敗都回文字給 AI，不中斷回答
   async function execute(name, rawArguments) {
-    if (!handlers[name]) return `沒有「${name}」這個工具。`
+    // 只認自己的工具（AI 給 constructor、toString 這類名稱時不會碰到原型鏈）
+    if (!Object.hasOwn(handlers, name)) return `沒有「${String(name).slice(0, 40)}」這個工具。`
     let args = {}
     try {
       args = rawArguments ? JSON.parse(rawArguments) : {}

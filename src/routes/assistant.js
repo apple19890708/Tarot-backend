@@ -337,7 +337,8 @@ function createAssistantRouter({
     const write = (event) => res.write(`${JSON.stringify(event)}\n`)
     write({ type: 'start', userMessage: messageJSON(userMessage), assistantMessageId: String(reply._id), conversation: conversationJSON(updated) })
     write({ type: 'delta', text: answer })
-    write({ type: 'done', message: messageJSON(reply), usage: await quota.usageFor(req.auth), conversation: conversationJSON(updated) })
+    // 標頭已經送出：查用量失敗就不附，不能再交給全域錯誤處理（它會再設狀態碼）
+    write({ type: 'done', message: messageJSON(reply), usage: await quota.usageFor(req.auth).catch(() => null), conversation: conversationJSON(updated) })
     res.end()
   }
 
@@ -587,8 +588,9 @@ function createAssistantRouter({
       },
     })
 
-    // 使用者停止（或被同一人的新請求取代）：已產生的部分存成 stopped，次數照算
-    if (outcome === 'aborted') await saveReply({ status: 'stopped', content: partial })
+    // 使用者停止（或被同一人的新請求取代）：已產生的部分存成 stopped，次數照算。
+    // 重新產生還沒出字就停止：不存空白的那則、也不刪舊回答（審查：否則舊回答永久消失，連按兩次時第二個請求還會 404）
+    if (outcome === 'aborted' && !(previous && !partial.trim())) await saveReply({ status: 'stopped', content: partial })
     // 出錯（次數已退還）：存成 error 讓使用者看得到、可以重新產生；重新產生失敗時保留原本那則，不另外存
     if (outcome === 'failed' && !previous) await saveReply({ status: 'error', content: partial })
   }

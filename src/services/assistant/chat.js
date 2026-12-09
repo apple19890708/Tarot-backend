@@ -5,7 +5,7 @@
 // 計費、退還、中斷的規則在呼叫端用 aiStream.streamAiResponse 處理；這裡只負責和 OpenRouter 來回。
 // 測試注入假的 stream，絕不真的呼叫 OpenRouter。
 const { ASSISTANT_MODEL, ASSISTANT_FALLBACK_MODEL, ASSISTANT_PROVIDER, LIMITS } = require('./config')
-const { TOOL_DEFINITIONS, STRICT_TOOL_DEFINITIONS, STATUS_LABELS } = require('./tools')
+const { TOOL_DEFINITIONS, STRICT_TOOL_DEFINITIONS, STATUS_LABELS, TOOL_NAMES } = require('./tools')
 const { SEARCH_MARKER } = require('./prompt')
 
 // 上網搜尋的伺服器工具（OpenRouter 2026-12 文件；engine 固定用 Exa，每次 US$0.007、費用可預期）。
@@ -174,7 +174,8 @@ async function runAssistantTurn({
         content = '這一則的查詢次數已用完，請用已經查到的資料回答。'
       } else {
         calls += 1
-        toolsUsed.add(call.name)
+        // 只記網站真的有的工具名稱（存進訊息的 tools，也決定能不能進共用快取）
+        if (TOOL_NAMES.includes(call.name)) toolsUsed.add(call.name)
         onStatus(STATUS_LABELS[call.name] || '查資料中')
         content = await executeTool(call.name, call.arguments)
       }

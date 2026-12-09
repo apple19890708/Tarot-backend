@@ -180,6 +180,11 @@ function scriptedStream(rounds) {
     calls.push(options)
     const round = rounds[calls.length - 1] || rounds[rounds.length - 1]
     if (round.error) throw Object.assign(new Error(round.error), round.errorUsage ? { usage: round.errorUsage } : {})
+    // delay：出第一個字之前先等（模擬推理中、還沒有文字）；等的期間被中斷就丟錯
+    if (round.delay) {
+      await new Promise((resolve) => setTimeout(resolve, round.delay))
+      if (options.signal?.aborted) throw new Error('aborted')
+    }
     for (const piece of round.text || []) {
       if (options.signal?.aborted) throw new Error('aborted')
       options.onDelta(piece)
@@ -1059,6 +1064,32 @@ test('API：AI 建議上網查 → 標記拿掉、suggestSearch；按上網查�
   } finally {
     await ctx.close()
   }
+})
+
+test('API：重新產生還沒出字就被取代（連按兩次）→ 舊回答不刪、不存空白那則；第二次照常重新產生', async () => {
+  const ctx = await createApp({ rounds: [{ text: ['原本的回答'] }, { delay: 300, text: ['不會出現'] }, { text: ['新的回答'] }] })
+  try {
+    const { id } = await newConversation(ctx)
+    const first = (await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '問題' } })).data.at(-1).message
+    const slow = ctx.call('POST', `/conversations/${id}/messages`, { body: { regenerateOf: first.id } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const fast = await ctx.call('POST', `/conversations/${id}/messages`, { body: { regenerateOf: first.id } })
+    const replaced = await slow
+    assert.equal(replaced.data.at(-1).type, 'error')
+    assert.equal(fast.status, 200, JSON.stringify(fast.data))
+    assert.equal(fast.data.at(-1).message.content, '新的回答')
+    const left = ctx.Message.rows.filter((row) => row.role === 'assistant')
+    assert.deepEqual(left.map((row) => row.content), ['新的回答'])
+    assert.ok(!left.some((row) => row.status === 'stopped'))
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('工具執行器：原型鏈上的名稱（constructor、toString）當成沒有這個工具', async () => {
+  const tools = createToolRunner({ deps: { knowledge }, userId: 'u', user: null })
+  assert.match(await tools.execute('constructor', '{}'), /沒有「constructor」這個工具/)
+  assert.match(await tools.execute('toString', '{}'), /沒有「toString」這個工具/)
 })
 
 test('API：重新產生只能是最後一則；搜尋次數用完 429 SEARCH_LIMIT', async () => {
