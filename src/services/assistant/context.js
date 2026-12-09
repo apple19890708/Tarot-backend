@@ -35,7 +35,10 @@ const PAGE_LABELS = Object.freeze({
 const RECORD_KINDS = ['tarot', 'lenormand', 'thoth']
 const DRAW_KINDS = ['thoth', 'lenormand']
 // 剛抽的結果存進訊息時留下的原始欄位（同 /readings/manual 的 body）
-const DRAW_FIELDS = ['kind', 'spreadKey', 'question', 'domain', 'significator', 'birthDecan', 'birthDecanAlt', 'cards', 'at']
+// 存進 contextRefs 的剛抽結果：只存該牌組驗證過的欄位（審查：雷諾曼的 birthDecan、托特的 significator 沒人驗證，原本照存可以灌進任意 JSON）
+const DRAW_KIND_FIELDS = { thoth: ['birthDecan', 'birthDecanAlt'], lenormand: ['significator'] }
+// 前端字串不收的字元：控制字元與雙向覆寫（N9：U+202E 這類可以讓文字在畫面上倒著顯示、偽裝內容）。標題、畫面標籤共用
+const TEXT_STRIP = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 const RECORD_LABELS = { tarot: '塔羅紀錄', lenormand: '雷諾曼紀錄', thoth: '托特紀錄' }
 const isRecordId = (id) => typeof id === 'string' && /^[a-f0-9]{24}$/i.test(id)
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -64,7 +67,7 @@ function parseContext(raw) {
   let label = ''
   if (raw.label !== undefined && raw.label !== null) {
     if (typeof raw.label !== 'string' || raw.label.length > 60) return { error: '畫面標籤最多 60 字。' }
-    label = raw.label.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+    label = raw.label.replace(TEXT_STRIP, '').trim()
   }
   const refs = {}
   const dropped = []
@@ -129,8 +132,11 @@ function parseDraw(raw) {
       at = date
     }
   }
-  const keep = {}
-  for (const field of DRAW_FIELDS) if (raw[field] !== undefined && raw[field] !== null) keep[field] = raw[field]
+  const keep = { kind: raw.kind, spreadKey: common.spread.key, cards: checked.cardIds }
+  if (common.question) keep.question = common.question
+  if (common.domain) keep.domain = common.domain
+  for (const field of DRAW_KIND_FIELDS[raw.kind]) if (typeof raw[field] === 'string' || typeof raw[field] === 'number') keep[field] = raw[field]
+  if (at) keep.at = at.toISOString()
   return { value: { kind: raw.kind, common, cardIds: checked.cardIds, at, raw: keep } }
 }
 
@@ -377,6 +383,7 @@ module.exports = {
   RECORD_KINDS,
   parseContext,
   storedRefs,
+  TEXT_STRIP,
   contextFromStored,
   resolveContext,
   cacheScopeOf,

@@ -27,7 +27,7 @@ const { startNdjson } = require('../lib/ndjsonStream')
 const { LIMITS } = require('../services/assistant/config')
 const { createAssistantQuota } = require('../services/assistant/quota')
 const { createKnowledge } = require('../services/assistant/knowledge')
-const { parseContext, resolveContext, cacheScopeOf, isRecordId, storedRefs, contextFromStored } = require('../services/assistant/context')
+const { parseContext, resolveContext, cacheScopeOf, isRecordId, storedRefs, contextFromStored, TEXT_STRIP } = require('../services/assistant/context')
 const { createToolRunner, PUBLIC_TOOLS } = require('../services/assistant/tools')
 const { runAssistantTurn, summarize } = require('../services/assistant/chat')
 const { buildSystemMessage, buildSummaryMessages } = require('../services/assistant/prompt')
@@ -42,10 +42,10 @@ const MESSAGE_NOT_FOUND = '找不到這則訊息，可能已經更新，請重�
 // 同一人上一則還在產生、5 秒內沒有停下來（aiStream 的 BUSY_MESSAGE 寫的是「AI 解讀」，小助手另外寫）
 const BUSY = '上一則還在回答中，請等它完成，或按停止後再送出。'
 const FULL_MESSAGE = '這個聊天室已經很長了，請開新聊天室並接續。'
-// 標題不收的字元：控制字元與雙向覆寫（N9：U+202E 這類可以讓標題在畫面上倒著顯示、偽裝內容）
-const TITLE_STRIP = /[\u0000-\u001f\u007f‎‏‪-‮⁦-⁩]/g
+// 標題不收的字元：控制字元與雙向覆寫（N9），和畫面標籤共用 context.js 的 TEXT_STRIP
+const TITLE_STRIP = TEXT_STRIP
 // 問題保留換行與 tab，只拿掉雙向覆寫與其他控制字元
-const CONTENT_STRIP = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f‎‏‪-‮⁦-⁩]/g
+const CONTENT_STRIP = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 const PAGE_SIZE = 20
 const MESSAGE_PAGE_SIZE = 30
 // 載入歷史時最多看幾則（還沒併進摘要的）；超過的會在下一次被併進摘要
@@ -308,8 +308,9 @@ function createAssistantRouter({
       if (set.pinned && !conversation.pinned) {
         const pinnedNow = await Conversation.countDocuments({ user: userId, pinned: true })
         if (pinnedNow > LIMITS.pinnedPerUser) {
-          await Conversation.updateOne({ _id: conversation._id, user: userId }, { $set: { pinned: false } })
-          return res.status(409).json({ code: 'PIN_LIMIT', message: `最多釘選 ${LIMITS.pinnedPerUser} 個聊天室。` })
+          // 只退回釘選；同一個請求的改名已經寫入，附上目前的聊天室讓前端照樣更新標題（審查）
+          const reverted = await Conversation.findOneAndUpdate({ _id: conversation._id, user: userId }, { $set: { pinned: false } }, { returnDocument: 'after' }).select(CONVERSATION_FIELDS)
+          return res.status(409).json({ code: 'PIN_LIMIT', message: `最多釘選 ${LIMITS.pinnedPerUser} 個聊天室。`, conversation: reverted ? conversationJSON(reverted) : null })
         }
       }
       res.json({ conversation: conversationJSON(updated) })

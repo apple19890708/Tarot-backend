@@ -1166,6 +1166,25 @@ test('偉特塔羅查牌（S5）：別名換成網站寫法、完全相同 → �
   // 一個字的部分比對不算（「杯」不會對到聖杯侍者）
   assert.equal(await find('杯'), null)
   assert.equal(listLoads, 1, '名稱清單只載入一次')
+  // 別名表只查自己的鍵（審查）
+  assert.deepEqual(tarotNameCandidates('constructor'), ['constructor'])
+  assert.deepEqual(tarotNameCandidates('toString'), ['toString'])
+  // 載入時資料庫剛好是空的：不留，下次再讀
+  let empty = true
+  const flaky = createTarotCardFinder({
+    Card: { find: () => query(empty ? [] : [{ _id: 'c0', nameZh: '愚者' }]), findOne: Card.findOne },
+  })
+  assert.equal(await flaky('愚者'), null)
+  empty = false
+  assert.equal((await flaky('愚者'))?.nameZh, '愚者')
+  // 載入失敗：清掉，下次重讀
+  let fail = true
+  const broken = createTarotCardFinder({
+    Card: { find: () => ({ select: () => ({ lean: async () => { if (fail) throw new Error('db'); return [{ _id: 'c0', nameZh: '愚者' }] } }) }), findOne: Card.findOne },
+  })
+  await assert.rejects(broken('愚者'), /db/)
+  fail = false
+  assert.equal((await broken('愚者'))?.nameZh, '愚者')
   assert.deepEqual(tarotNameCandidates('寶劍王后'), ['寶劍王后', '寶劍皇后'])
 })
 
@@ -1215,6 +1234,23 @@ test('API：skipFixed（介面 A）——名詞也問 AI；不讀、不寫共用
   } finally {
     await ctx.close()
   }
+})
+
+test('contextRefs 只存驗證過的值：該牌組沒在驗證的欄位、錯型別的值不存（審查）；畫面標籤拿掉雙向覆寫字元', () => {
+  const { storedRefs } = require('../src/services/assistant/context')
+  const blob = { blob: 'x'.repeat(50000) }
+  const lenormand = parseContext({
+    refs: { draw: { kind: 'lenormand', spreadKey: 'theme-3', question: '感情', cards: [1, 2, 3], birthDecan: blob, birthDecanAlt: blob, at: { $gt: 1 }, extra: blob } },
+  }).value
+  assert.deepEqual(storedRefs(lenormand), { draw: { kind: 'lenormand', spreadKey: 'theme-3', question: '感情', cards: [1, 2, 3] } })
+  const thoth = parseContext({
+    refs: { draw: { kind: 'thoth', spreadKey: 'single', question: '工作', cards: [3], significator: blob, at: '2026-12-09T10:00:00+08:00' } },
+  }).value
+  assert.deepEqual(storedRefs(thoth), { draw: { kind: 'thoth', spreadKey: 'single', question: '工作', cards: [3], at: '2026-12-09T02:00:00.000Z' } })
+  assert.ok(JSON.stringify(storedRefs(thoth)).length < 300)
+  // 存下的值讀回來照樣通過驗證
+  assert.equal(parseContext({ refs: storedRefs(thoth) }).value.refs.draw.kind, 'thoth')
+  assert.equal(parseContext({ label: '\u202e托特\u2066紀錄\u200f' }).value.label, '托特紀錄')
 })
 
 test('API：使用者訊息存下畫面脈絡的定位（介面 B）；重新產生沒帶 context 時用它重新查，舊訊息沒有就當沒附', async () => {
@@ -1651,9 +1687,12 @@ test('API：同時釘選（前面的數量檢查讀到舊的數字）→ 更新�
       }
       return realCount(filter)
     }
-    const res = await ctx.call('PATCH', `/conversations/${ids.at(-1)}`, { body: { pinned: true } })
+    const res = await ctx.call('PATCH', `/conversations/${ids.at(-1)}`, { body: { pinned: true, title: '同時改名' } })
     assert.equal(res.status, 409)
     assert.equal(res.data.code, 'PIN_LIMIT')
+    // 改名已經寫入：409 附上目前的聊天室（沒釘選、新標題），前端照樣更新
+    assert.equal(res.data.conversation.title, '同時改名')
+    assert.equal(res.data.conversation.pinned, false)
     assert.equal(ctx.Conversation.rows.filter((row) => row.pinned).length, LIMITS.pinnedPerUser)
   } finally {
     await ctx.close()

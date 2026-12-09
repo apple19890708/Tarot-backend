@@ -52,7 +52,9 @@ function tarotNameCandidates(raw) {
   for (const [pattern, to] of SUITS) suited = suited.replace(pattern, to)
   suited = suited.replace(/(權杖|聖杯|寶劍|錢幣)(10|[2-9])$/, (_, suit, number) => `${suit}${DIGITS[Number(number)]}`)
   if (/^(權杖|聖杯|寶劍|錢幣)/.test(suited)) for (const [pattern, to] of RANKS) suited = suited.replace(pattern, to)
-  const candidates = [cleaned, suited, MAJOR_ALIASES[cleaned], MAJOR_ALIASES[suited]].filter(Boolean)
+  // 別名表是一般物件：只查自己的鍵（「constructor」這類名字不會拿到原型鏈上的東西）
+  const alias = (name) => (Object.hasOwn(MAJOR_ALIASES, name) ? MAJOR_ALIASES[name] : null)
+  const candidates = [cleaned, suited, alias(cleaned), alias(suited)].filter(Boolean)
   return [...new Set(candidates)]
 }
 
@@ -64,10 +66,17 @@ function createTarotCardFinder({ Card, fields = 'nameZh nameEn keywords summary 
   let index = null
   function loadIndex() {
     if (!index) {
-      index = Promise.resolve(Card.find({}).select('nameZh nameEn slug').lean()).catch((error) => {
-        index = null
-        throw error
-      })
+      index = Promise.resolve(Card.find({}).select('nameZh nameEn slug').lean()).then(
+        (list) => {
+          // 載入時資料庫剛好是空的（還沒連上、正在匯入）：不留，下次再讀
+          if (!Array.isArray(list) || !list.length) index = null
+          return Array.isArray(list) ? list : []
+        },
+        (error) => {
+          index = null
+          throw error
+        },
+      )
     }
     return index
   }
