@@ -1103,6 +1103,67 @@ test('API：重新產生還沒出字就被取代（連按兩次）→ 舊回答�
   }
 })
 
+test('偉特塔羅查牌（S5）：別名換成網站寫法、完全相同 → 包含比對；名稱清單只載入一次', async () => {
+  const { createTarotCardFinder, tarotNameCandidates } = require('../src/services/assistant/tarotCards')
+  const cards = [
+    { _id: 'c0', nameZh: '愚者', nameEn: 'The Fool', slug: 'the-fool', summary: '新的開始' },
+    { _id: 'c12', nameZh: '吊人', nameEn: 'The Hanged Man', slug: 'the-hanged-man' },
+    { _id: 'c16', nameZh: '塔', nameEn: 'The Tower', slug: 'the-tower' },
+    { _id: 'c17', nameZh: '星星', nameEn: 'The Star', slug: 'the-star' },
+    { _id: 'w1', nameZh: '權杖王牌', nameEn: 'Ace of Wands', slug: 'ace-of-wands' },
+    { _id: 's13', nameZh: '寶劍皇后', nameEn: 'Queen of Swords', slug: 'queen-of-swords' },
+    { _id: 'p3', nameZh: '錢幣三', nameEn: 'Three of Pentacles', slug: 'three-of-pentacles' },
+    { _id: 'c11', nameZh: '聖杯侍者', nameEn: 'Page of Cups', slug: 'page-of-cups' },
+  ]
+  let listLoads = 0
+  const query = (value) => ({ select: () => ({ lean: async () => value }) })
+  const Card = {
+    find: () => (listLoads++, query(cards.map(({ _id, nameZh, nameEn, slug }) => ({ _id, nameZh, nameEn, slug })))),
+    findOne: ({ _id }) => query(cards.find((card) => card._id === _id) || null),
+  }
+  const find = createTarotCardFinder({ Card })
+  const expect = {
+    愚人: '愚者',
+    'The Fool': '愚者',
+    'the-fool': '愚者',
+    倒吊人: '吊人',
+    '高塔（逆位）': '塔',
+    權杖一: '權杖王牌',
+    權杖1: '權杖王牌',
+    寶劍王后: '寶劍皇后',
+    星幣3: '錢幣三',
+    金幣三: '錢幣三',
+    聖杯侍從: '聖杯侍者',
+    星: '星星',
+    '「愚者」正位': '愚者',
+  }
+  for (const [name, zh] of Object.entries(expect)) assert.equal((await find(name))?.nameZh, zh, name)
+  assert.equal(await find('不存在的牌'), null)
+  assert.equal(await find(''), null)
+  // 一個字的部分比對不算（「杯」不會對到聖杯侍者）
+  assert.equal(await find('杯'), null)
+  assert.equal(listLoads, 1, '名稱清單只載入一次')
+  assert.deepEqual(tarotNameCandidates('寶劍王后'), ['寶劍王后', '寶劍皇后'])
+})
+
+test('10 張以上的牌陣：getMyRecord 解讀優先、不被切掉（S6）；解讀含標頭不超過上限（N13）', async () => {
+  const { buildGuideReadings } = require('../src/services/thoth/guideReadings')
+  const big = buildGuideReadings().readings.filter((item) => item.reading.cards.length >= 10)
+  assert.ok(big.length >= 6)
+  for (const item of big) {
+    const reading = { ...item.reading, narrationText: item.narration?.text || '', createdAt: new Date('2026-12-01T02:00:00Z') }
+    const narration = pickNarration(reading.narrationText, { question: '' })
+    assert.ok(narration.length <= LIMITS.narrationChars, `${item.key} 解讀 ${narration.length} 字`)
+    const runner = createToolRunner({ deps: { records: { thoth: async () => reading } }, userId: 'me', user: {} })
+    const out = await runner.execute('getMyRecord', JSON.stringify({ kind: 'thoth', section: '結論' }))
+    assert.ok(out.length <= LIMITS.recordToolChars, `${item.key} 共 ${out.length} 字`)
+    const tail = out.slice(out.indexOf('當時的 AI 解讀'))
+    assert.ok(!tail.includes('…（以下省略）'), `${item.key} 的解讀被切掉`)
+    // 牌一定還在（被精簡的只有牌與分析的後段）
+    assert.match(out, /#### 牌/)
+  }
+})
+
 test('工具執行器：原型鏈上的名稱（constructor、toString）當成沒有這個工具', async () => {
   const tools = createToolRunner({ deps: { knowledge }, userId: 'u', user: null })
   assert.match(await tools.execute('constructor', '{}'), /沒有「constructor」這個工具/)

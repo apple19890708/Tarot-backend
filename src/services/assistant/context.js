@@ -229,13 +229,16 @@ function pickNarration(text, { question = '', budget = LIMITS.narrationChars, ti
   const render = (section) => `##### ${section.title}\n${section.body}`
   const header = [`#### ${title}${sourceNote ? `（${sourceNote}）` : ''}`]
   const full = sections.map(render).join('\n\n')
-  if (full.length <= budget) return [...header, full].join('\n')
+  // 標頭、段落清單、省略說明都算在 budget 裡（N13：原本只算段落，實際會超出一兩百字）
+  if (header[0].length + 1 + full.length <= budget) return [...header, full].join('\n')
 
   header.push(`段落：${sections.map((section) => section.title).join('、')}`)
   const matched = matchNarrationSections(sections, question)
   const order = [...matched, sections[0], ...sections].filter((section, index, list) => list.indexOf(section) === index)
   const chosen = new Map()
-  let left = budget
+  // 先扣掉標頭與段落清單，再預留「沒有放全文的段落」那一行
+  const omittedNoteRoom = 60 + sections.reduce((sum, section) => sum + section.title.length + 1, 0)
+  let left = budget - header.join('\n').length - 1 - omittedNoteRoom
   for (const section of order) {
     const block = render(section)
     const important = matched.includes(section) || section === sections[0]

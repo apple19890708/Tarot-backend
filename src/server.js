@@ -28,6 +28,7 @@ const { createThothRouter } = require('./routes/thoth')
 const { createTarotRouter } = require('./routes/tarot')
 const { createAssistantRouter } = require('./routes/assistant')
 const { createRecordResolvers } = require('./services/assistant/records')
+const { createTarotCardFinder } = require('./services/assistant/tarotCards')
 const LenormandReading = require('./models/LenormandReading')
 const ThothReading = require('./models/ThothReading')
 const { createNotificationCenter } = require('./services/notificationCenter')
@@ -220,15 +221,9 @@ app.use(
     requireAuth,
     ensureDatabase,
     records: createRecordResolvers({ Reading, LenormandReading, ThothReading, loadCardsInOrder, buildReadingWithDictionary }),
-    // 偉特塔羅的牌義在資料庫（78 張）：依中文名、slug 或英文名找一張。
-    // 不分大小寫用 collation（strength 2），不組正規表示式，AI 給的名稱不會變成查詢語法
-    findTarotCard: (name) => {
-      const text = String(name).slice(0, 60)
-      return Card.findOne({ $or: [{ nameZh: text }, { slug: text }, { nameEn: text }] })
-        .collation({ locale: 'en', strength: 2 })
-        .select('nameZh nameEn keywords summary sections')
-        .lean()
-    },
+    // 偉特塔羅的牌義在資料庫（78 張）：名稱清單載入一次，別名換成網站的寫法後「完全相同 → 包含」比對（S5，同托特、雷諾曼）；
+    // 找到才依 id 查牌義。AI 給的名稱不會變成查詢語法
+    findTarotCard: createTarotCardFinder({ Card }),
     market: defaultMarketService,
   }),
 )

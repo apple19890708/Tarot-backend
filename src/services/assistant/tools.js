@@ -191,12 +191,13 @@ function createToolRunner({ deps, userId, user, contextRecord = null }) {
       }
       const reading = await deps.records[kind](userId, recordId)
       if (!reading) return recordId ? '找不到這筆紀錄（只查得到你自己的）。' : '你還沒有這種紀錄。'
-      const lines = [describeReading(reading, { title: '紀錄' })]
-      if (reading.createdAt) lines.push(`保存時間：${savedDate(reading.createdAt)}`)
-      // 當時的 AI 解讀：給了 section 就優先放那一段（畫面脈絡沒放全文的段落用這個查），上限 narrationChars
-      if (reading.narrationText) lines.push(pickNarration(reading.narrationText, { question: asText(section), title: '當時的 AI 解讀' }))
-      else lines.push('這筆紀錄沒有存 AI 解讀。')
-      return lines.join('\n')
+      // 解讀優先（S6：10 張以上的牌陣，牌與分析 1.0～1.3k 字＋解讀約 4k 會超過上限，原本切掉的是解讀的尾段）：
+      // 解讀先算（給了 section 就優先放那一段，上限 narrationChars），牌與分析用剩下的額度，至少留 600 字
+      const narration = reading.narrationText ? pickNarration(reading.narrationText, { question: asText(section), title: '當時的 AI 解讀' }) : '這筆紀錄沒有存 AI 解讀。'
+      const head = [describeReading(reading, { title: '紀錄' })]
+      if (reading.createdAt) head.push(`保存時間：${savedDate(reading.createdAt)}`)
+      const room = Math.max(600, LIMITS.recordToolChars - narration.length - 40)
+      return [clip(head.join('\n'), room), narration].join('\n')
     },
 
     async getStockSnapshot({ code }) {
