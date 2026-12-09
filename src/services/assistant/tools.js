@@ -2,7 +2,7 @@
 // 網站自己的資料優先於上網：比較準、也便宜。每個結果截到 2,000 字（2-10 第 4 項），只用在這一則，不存進歷史。
 // 個人資料只查得到本人的（getMyRecord 的條件一律帶 userId）；股票要有金融股市權限。
 const { LIMITS } = require('./config')
-const { clip, describeReading, pickNarration, isRecordId, RECORD_KINDS } = require('./context')
+const { clip, describeReading, pickNarration, isRecordId, RECORD_KINDS, savedDate } = require('./context')
 const thothCards = require('../../data/thoth/cards')
 const lenormandCards = require('../../data/lenormand/cards')
 const { squash } = require('./knowledge')
@@ -192,7 +192,7 @@ function createToolRunner({ deps, userId, user, contextRecord = null }) {
       const reading = await deps.records[kind](userId, recordId)
       if (!reading) return recordId ? '找不到這筆紀錄（只查得到你自己的）。' : '你還沒有這種紀錄。'
       const lines = [describeReading(reading, { title: '紀錄' })]
-      if (reading.createdAt) lines.push(`保存時間：${new Date(reading.createdAt).toISOString().slice(0, 10)}`)
+      if (reading.createdAt) lines.push(`保存時間：${savedDate(reading.createdAt)}`)
       // 當時的 AI 解讀：給了 section 就優先放那一段（畫面脈絡沒放全文的段落用這個查），上限 narrationChars
       if (reading.narrationText) lines.push(pickNarration(reading.narrationText, { question: asText(section), title: '當時的 AI 解讀' }))
       else lines.push('這筆紀錄沒有存 AI 解讀。')

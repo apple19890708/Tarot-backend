@@ -179,7 +179,7 @@ function scriptedStream(rounds) {
   const stream = async (options) => {
     calls.push(options)
     const round = rounds[calls.length - 1] || rounds[rounds.length - 1]
-    if (round.error) throw new Error(round.error)
+    if (round.error) throw Object.assign(new Error(round.error), round.errorUsage ? { usage: round.errorUsage } : {})
     for (const piece of round.text || []) {
       if (options.signal?.aborted) throw new Error('aborted')
       options.onDelta(piece)
@@ -508,13 +508,14 @@ test('當時的 AI 解讀：放得下就放全文；放不下時列出全部小�
 })
 
 test('畫面脈絡附紀錄：帶當時的 AI 解讀，問到的段落放全文；沒有解讀時說沒有', async () => {
-  const reading = { question: '這次OKR面談會拿到好績效嗎？', spread: { name: '四張' }, cards: [{ card: { nameZh: '錢幣騎士' }, position: { label: '現況' } }], narrationText: LONG_NARRATION, createdAt: new Date('2026-12-01T00:00:00Z') }
+  const reading = { question: '這次OKR面談會拿到好績效嗎？', spread: { name: '四張' }, cards: [{ card: { nameZh: '錢幣騎士' }, position: { label: '現況' } }], narrationText: LONG_NARRATION, createdAt: new Date('2026-11-30T17:30:00Z') }
   const deps = { records: { tarot: async () => reading } }
   const context = parseContext({ page: 'history', refs: { record: { kind: 'tarot', id: '64b0000000000000000000aa' } } }).value
   const resolved = await resolveContext(context, { userId: 'me', user: {}, deps, question: '看不懂數字與元素裡的說明要表達什麼' })
   assert.match(resolved.text, /這筆紀錄當時的 AI 解讀/)
   assert.match(resolved.text, /錢幣騎士→女祭司2→聖杯七→權杖二/)
-  assert.match(resolved.text, /保存時間：2026-12-01/)
+  // 台灣 12/1 凌晨 1:30 存的（UTC 還是 11/30）：用台灣日期並附星期
+  assert.match(resolved.text, /保存時間：2026 年 12 月 1 日（星期二）/)
   assert.equal(resolved.cacheScope, null)
   assert.ok(resolved.text.length <= LIMITS.contextChars + LIMITS.narrationChars + 400)
   const bare = await resolveContext(context, { userId: 'me', user: {}, deps: { records: { tarot: async () => ({ ...reading, narrationText: '' }) } } })
@@ -697,6 +698,8 @@ test('摘要：用小助手的模型、Haiku 備援與同一組 provider；提�
   assert.equal(stream.calls[0].model, ASSISTANT_MODEL)
   assert.equal(stream.calls[0].fallback, ASSISTANT_FALLBACK_MODEL)
   assert.deepEqual(stream.calls[0].provider, ASSISTANT_PROVIDER)
+  // 推理也算在 800 裡：超過上限時已經寫出的就當摘要，不要每則都重試失敗
+  assert.equal(stream.calls[0].allowTruncated, true)
   assert.match(result.text, /摘要/)
   const [system] = buildSummaryMessages({ previousSummary: '', messages: [] })
   assert.match(system.content[0].text, /台灣繁體中文/)
@@ -1154,6 +1157,32 @@ test('API：舊內容超出視窗 → 先壓成摘要（記 assistantSummary 用
     const sentTokens = sent.slice(1).reduce((sum, m) => sum + estimateTokens(m.content), 0)
     assert.ok(sentTokens <= LIMITS.recentTokens + 100, `送出 ${sentTokens} token`)
     assert.equal(ctx.Usage.rows.filter((row) => row.kind === 'assistantSummary').length, 1)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API：摘要失敗 → 照常回答（只送最近的原文），摘要不更新；已花的費用記 assistantSummary', async () => {
+  const ctx = await createApp({ rounds: [{ error: 'OpenRouter 回覆超過 max_tokens 被截斷', errorUsage: { prompt_tokens: 9000, completion_tokens: 800, cost: 0.0004 } }, { text: ['新的回答'] }] })
+  try {
+    const { id } = await newConversation(ctx)
+    const conversation = ctx.Conversation.rows[0]
+    for (let i = 0; i < 12; i++) {
+      await ctx.Message.create({ conversation: conversation._id, user: new mongoose.Types.ObjectId(USERS.member.userId), role: i % 2 ? 'assistant' : 'user', content: '字'.repeat(1500) })
+    }
+    conversation.messageCount = 12
+    const res = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '新問題' } })
+    assert.equal(res.data.at(-1).type, 'done')
+    assert.equal(res.data.at(-1).message.content, '新的回答')
+    assert.ok(!ctx.Conversation.rows[0].summary)
+    assert.ok(!ctx.Conversation.rows[0].summaryUpTo)
+    const sent = ctx.stream.calls[1].messages
+    const sentTokens = sent.slice(1).reduce((sum, m) => sum + estimateTokens(m.content), 0)
+    assert.ok(sentTokens <= LIMITS.recentTokens + 100, `送出 ${sentTokens} token`)
+    await new Promise((resolve) => setImmediate(resolve))
+    const summaryRows = ctx.Usage.rows.filter((row) => row.kind === 'assistantSummary')
+    assert.equal(summaryRows.length, 1)
+    assert.equal(summaryRows[0].cost, 0.0004)
   } finally {
     await ctx.close()
   }

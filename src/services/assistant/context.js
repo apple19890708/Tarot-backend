@@ -10,6 +10,7 @@ const { cardBySlug: thothCardBySlug } = require('../../data/thoth/cards')
 const { PLANETS } = require('../../data/thoth/astrology')
 const { skyAt, isSupportedDate } = require('../../lib/astro/sky')
 const { squash } = require('./knowledge')
+const { formatTaipeiDate } = require('../clock')
 
 // 前端路由名稱 → 給 AI 看的頁面名稱（白名單外的當成沒有）
 const PAGE_LABELS = Object.freeze({
@@ -37,6 +38,9 @@ const RECORD_LABELS = { tarot: '塔羅紀錄', lenormand: '雷諾曼紀錄', tho
 const isRecordId = (id) => typeof id === 'string' && /^[a-f0-9]{24}$/i.test(id)
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const ISO_DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/
+
+// 紀錄的保存日期用台灣時間、附星期（toISOString 是 UTC：台灣凌晨 0～8 點存的會差一天）
+const savedDate = (value) => formatTaipeiDate(new Date(value))
 
 const clip = (text, max) => {
   const value = String(text || '')
@@ -283,7 +287,7 @@ async function resolveContext(context, { userId, user, deps, question = '' }) {
     if (reading) {
       record = recordRef
       parts.push(describeReading(reading, { title: `正在看的${RECORD_LABELS[recordRef.kind]}` }))
-      if (reading.createdAt) parts.push(`- 保存時間：${new Date(reading.createdAt).toISOString().slice(0, 10)}`)
+      if (reading.createdAt) parts.push(`- 保存時間：${savedDate(reading.createdAt)}`)
       narration = reading.narrationText ? pickNarration(reading.narrationText, { question, title: '這筆紀錄當時的 AI 解讀' }) : '- 這筆紀錄沒有存 AI 解讀。'
     }
   }
@@ -346,5 +350,6 @@ module.exports = {
   pickNarration,
   clip,
   oneLine,
+  savedDate,
   isRecordId,
 }

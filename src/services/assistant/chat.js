@@ -202,6 +202,8 @@ async function summarize({ stream, messages, signal, model = ASSISTANT_MODEL, fa
     effort: LIMITS.effort,
     maxTokens: 800,
     includeUsage: true,
+    // 推理也算在 800 裡：超過上限時已經寫出的就當摘要（不然每則都重試、每次都失敗）
+    allowTruncated: true,
     signal,
     onStart: () => {},
     onDelta: (delta) => {

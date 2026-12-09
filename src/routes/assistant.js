@@ -536,7 +536,8 @@ function createAssistantRouter({
             }
           } catch (error) {
             if (signal.aborted) throw error
-            // 摘要失敗不擋回答：這次只用最近的原文
+            // 摘要失敗不擋回答：這次只用最近的原文；已經花掉的費用照樣記進月預算
+            if (error.usage) void quota.report(quota.record(userId, 'assistantSummary'), error.usage, null)
             console.error('小助手摘要失敗：', error.message)
           }
         }
