@@ -46,7 +46,7 @@ const MESSAGE_PAGE_SIZE = 30
 const HISTORY_LOAD = 80
 
 const CONVERSATION_FIELDS = 'title pinned messageCount tokenEstimate lastMessageAt createdAt continuedFrom summary summaryUpTo'
-const MESSAGE_FIELDS = 'conversation role content contextLabel citations searchedAt tools status source suggestSearch createdAt'
+const MESSAGE_FIELDS = 'conversation role content contextLabel citations searchedAt tools status source suggestSearch truncated createdAt'
 
 // 每個會員每分鐘的上限（記憶體計數，Cloud Run 多實例各算各的，只當第一道；每日次數以資料庫為準）
 function createUserLimiter({ limit, message }) {
@@ -94,6 +94,7 @@ function messageJSON(message) {
     status: message.status || 'complete',
     source: message.source ?? null,
     suggestSearch: Boolean(message.suggestSearch),
+    truncated: Boolean(message.truncated),
     createdAt: message.createdAt,
   }
 }
@@ -466,9 +467,30 @@ function createAssistantRouter({
     }
   })
 
-  async function answerWithAi({ req, res, controller, conversation, question, previous, userMessage: existingUser, context, resolved, search, cacheKey: key }) {
+  // 還沒開始產生就結束（AI 拒絕、開始前出錯、等待時斷線）：這次新存的問題刪掉，不留沒有回答的問題（S7）；
+  // 前端重試時會再送一次，不刪的話歷史裡同一個問題會出現兩次
+  async function answerWithAi(args) {
+    const { req, conversation, question, userMessage: existingUser, context } = args
     const userId = req.auth.userId
     const userMessage = existingUser || (await Message.create(userMessageFields({ conversation, userId, question, context })))
+    const state = { started: false }
+    const dropQuestion = async () => {
+      if (existingUser) return
+      await Promise.resolve(Message.deleteOne({ _id: userMessage._id, conversation: conversation._id, user: userId })).catch((error) =>
+        console.error('小助手刪除沒有回答的問題失敗：', error.message),
+      )
+    }
+    try {
+      const outcome = await streamAnswer({ ...args, userMessage, state, newQuestion: !existingUser })
+      if (outcome === 'refused' || (outcome === 'aborted' && !state.started)) await dropQuestion()
+    } catch (error) {
+      if (!state.started) await dropQuestion()
+      throw error
+    }
+  }
+
+  async function streamAnswer({ req, res, controller, conversation, question, previous, userMessage, resolved, search, cacheKey: key, state, newQuestion }) {
+    const userId = req.auth.userId
     const assistantId = new mongoose.Types.ObjectId()
     const searchedAt = search ? now() : null
 
@@ -490,6 +512,12 @@ function createAssistantRouter({
     // 出錯時已經花掉的費用（退還次數，但要記進月預算）
     let failedUsage = null
     let failedModel = null
+    // 已經跑完的各輪累計用量與這次的 assistant 用量紀錄（S3：中途停止時拿來記費用）
+    let roundUsage = null
+    let roundModel = null
+    let assistantPending = null
+    // 有沒有開始產生（送出標頭、記用量）
+    let started = false
 
     // 存 AI 回答（完成、停止、出錯）；失敗只寫 log，回傳 null
     async function saveReply({ status, content }) {
@@ -506,11 +534,12 @@ function createAssistantRouter({
           citations: status === 'complete' ? turn?.citations || [] : [],
           searchedAt: status === 'complete' ? searchedAt : null,
           suggestSearch: status === 'complete' && Boolean(turn?.suggestSearch),
+          truncated: status === 'complete' && Boolean(turn?.truncated),
           usage: { model: turn?.model || null, promptTokens: turn?.usage?.prompt_tokens ?? null, completionTokens: turn?.usage?.completion_tokens ?? null, cost: turn?.usage?.cost ?? null },
         })
         // 重新產生：新的存好才刪舊的
         if (previous) await Message.deleteOne({ _id: previous._id, conversation: conversation._id, user: userId })
-        const added = (existingUser ? 0 : 1) + 1 - (previous ? 1 : 0)
+        const added = (newQuestion ? 1 : 0) + 1 - (previous ? 1 : 0)
         const updated = await touchConversation(conversation, userId, { added, tokens: promptTokens, title: question })
         if (!updated) {
           await dropOrphans(conversation._id, userId)
@@ -529,17 +558,20 @@ function createAssistantRouter({
       label: 'AI 小助手',
       // 出錯的說明在出錯當下才讀：已經顯示部分內容的照算次數（見下面的 refund）
       messages: {
-        refused: 'AI 無法回答這個問題。',
+        refused: 'AI 無法回答這個問題，換個問法試試。',
         get failed() {
           return partial.trim()
-            ? 'AI 小助手中途發生錯誤，已經顯示的部分照算一次；可以按重新產生再試。'
+            ? 'AI 小助手中途發生錯誤，已經顯示的部分照算一次；可以按「再試一次」。'
             : 'AI 小助手中途發生錯誤，請再試一次（這一則不扣次數）。'
         },
       },
       usage: {
         record: () => {
+          started = true
+          state.started = true
           if (search) searchPending = quota.record(userId, 'assistantSearch')
-          return quota.record(userId, 'assistant')
+          assistantPending = quota.record(userId, 'assistant')
+          return assistantPending
         },
         // 出錯：使用者沒看到任何內容才退還次數（看到了就照算，避免故意讓 AI 出錯來免費使用）；
         // 不論退不退，已經花掉的費用都另外記一筆 assistantFailed，算進月預算
@@ -572,9 +604,16 @@ function createAssistantRouter({
             }
           } catch (error) {
             if (signal.aborted) throw error
-            // 摘要失敗不擋回答：這次只用最近的原文；已經花掉的費用照樣記進月預算
+            // 摘要失敗不擋回答；已經花掉的費用照樣記進月預算。
+            // 改用不花錢的節錄接在舊摘要後面，並推進摘要進度（S2：不然之後每一則都再呼叫一次摘要、每次都失敗）
             if (error.usage) void quota.report(quota.record(userId, 'assistantSummary'), error.usage, null)
-            console.error('小助手摘要失敗：', error.message)
+            console.error('小助手摘要失敗，改用節錄：', error.message)
+            const excerpt = fallbackSummary(overflow)
+            summary = [summary.slice(0, LIMITS.summaryChars), excerpt].filter(Boolean).join('\n')
+            const upTo = overflow[overflow.length - 1].createdAt
+            await Promise.resolve(Conversation.updateOne({ _id: conversation._id, user: userId }, { $set: { summary, summaryUpTo: upTo } })).catch((saveError) =>
+              console.error('小助手存節錄摘要失敗：', saveError.message),
+            )
           }
         }
         const tools = createToolRunner({ deps, userId, user: req.user, contextRecord: resolved.record })
@@ -593,6 +632,10 @@ function createAssistantRouter({
           search,
           signal,
           onStatus: (label) => writeEvent({ type: 'status', label }),
+          onUsage: (usage, model) => {
+            roundUsage = usage
+            roundModel = model
+          },
           onDelta: (text) => {
             partial += text
             onDelta(text)
@@ -626,11 +669,17 @@ function createAssistantRouter({
       },
     })
 
-    // 使用者停止（或被同一人的新請求取代）：已產生的部分存成 stopped，次數照算。
-    // 重新產生還沒出字就停止：不存空白的那則、也不刪舊回答（審查：否則舊回答永久消失，連按兩次時第二個請求還會 404）
-    if (outcome === 'aborted' && !(previous && !partial.trim())) await saveReply({ status: 'stopped', content: partial })
+    if (outcome === 'aborted') {
+      // 中途停止：已經跑完的各輪費用記到這次的用量紀錄（S3；最後沒跑完的那一輪 OpenRouter 不會回報，記不到）
+      if (assistantPending && roundUsage) void quota.report(assistantPending, roundUsage, roundModel)
+      // 使用者停止（或被同一人的新請求取代）：已產生的部分存成 stopped，次數照算。
+      // 重新產生還沒出字就停止：不存空白的那則、也不刪舊回答（審查：否則舊回答永久消失，連按兩次時第二個請求還會 404）
+      // 還沒開始產生就斷線（等鎖、存問題期間，N10）：不記次數，問題也刪掉，不存空白回答
+      if (started && !(previous && !partial.trim())) await saveReply({ status: 'stopped', content: partial })
+    }
     // 出錯（次數已退還）：存成 error 讓使用者看得到、可以重新產生；重新產生失敗時保留原本那則，不另外存
     if (outcome === 'failed' && !previous) await saveReply({ status: 'error', content: partial })
+    return outcome
   }
 
   return router

@@ -37,8 +37,12 @@ const LIMITS = Object.freeze({
   // 工具（2-3）：每則回答最多呼叫 4 次，每個結果截到 2,000 字
   toolCalls: 4,
   toolResultChars: 2000,
-  // 回答長度與思考量（2-10 第 5 項）
-  maxTokens: 1500,
+  // 回答長度與思考量（2-10 第 5 項）。max_tokens 也包含推理：
+  //   2026-12-09 排查（S8）：備援 Haiku 的推理至少要 1024，原本 1500 只剩約 470 給回答，容易被截斷 → 放寬到 2500。
+  //   回答長短由系統提示控制，上限只是天花板，實際只算產生的；DeepSeek 多 1000 token 頂多 US$0.0002
+  maxTokens: 2500,
+  // 摘要（D4）：600 字以內的摘要＋推理（S2：原本 800 會被推理吃光、一個字都沒寫出來）
+  summaryMaxTokens: 1500,
   effort: 'low',
   // 上網搜尋（2-4、D5）：一次搜尋、最多 3 筆結果
   searchResults: 3,

@@ -24,6 +24,8 @@ const assistantMessageSchema = new mongoose.Schema(
     // site：網站寫好的固定答案；cache：共用快取；ai：這次 AI 產生；使用者的訊息是 null
     source: { type: String, enum: ['ai', 'site', 'cache', null], default: null },
     suggestSearch: { type: Boolean, default: false },
+    // 回答因為長度上限被截斷（S8，2026-12-09）：前端在回答下面顯示「回答被截斷」
+    truncated: { type: Boolean, default: false },
     usage: {
       model: { type: String, default: null },
       promptTokens: { type: Number, default: null },

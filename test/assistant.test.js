@@ -177,6 +177,7 @@ function createClock(start = Date.parse('2026-12-09T06:00:00Z')) {
 function scriptedStream(rounds) {
   const calls = []
   const stream = async (options) => {
+    if (stream.override) return stream.override(options)
     calls.push(options)
     const round = rounds[calls.length - 1] || rounds[rounds.length - 1]
     if (round.error) throw Object.assign(new Error(round.error), round.errorUsage ? { usage: round.errorUsage } : {})
@@ -324,12 +325,14 @@ test('摘要請求：舊摘要與對話都放進去，對話壓成一行', () =>
   assert.match(user.content, /小助手：回答/)
 })
 
-test('模型設定：預設 DeepSeek V4.1 Flash 1017、備援 Haiku 5.5、不保存資料且依價格；max_tokens 1500、思考量 low；預算可用環境變數調整', () => {
+test('模型設定：預設 DeepSeek V4.1 Flash 1017、備援 Haiku 5.5、不保存資料且依價格；max_tokens 2500（含推理）、思考量 low；預算可用環境變數調整', () => {
   assert.equal(ASSISTANT_MODEL, process.env.OPENROUTER_ASSISTANT_MODEL || 'deepseek/deepseek-v4.1-flash-1017')
   assert.equal(ASSISTANT_FALLBACK_MODEL, process.env.OPENROUTER_ASSISTANT_FALLBACK_MODEL || 'anthropic/claude-haiku-5.5')
   assert.deepEqual(ASSISTANT_PROVIDER, { data_collection: 'deny', sort: 'price' })
   assert.ok(Object.isFrozen(ASSISTANT_PROVIDER))
-  assert.equal(LIMITS.maxTokens, 1500)
+  // S8：推理也算在上限裡，備援 Haiku 的推理至少 1024，1500 只剩約 470 給回答
+  assert.equal(LIMITS.maxTokens, 2500)
+  assert.equal(LIMITS.summaryMaxTokens, 1500)
   assert.equal(LIMITS.effort, 'low')
   assert.deepEqual(readBudgets({}), { site: 5, user: 1 })
   assert.deepEqual(readBudgets({ ASSISTANT_MONTHLY_BUDGET_USD: '12.5', ASSISTANT_USER_MONTHLY_BUDGET_USD: '0' }), { site: 12.5, user: 0 })
@@ -625,7 +628,7 @@ test('引用：只收 http(s)、去重、最多 5 筆；用量逐輪相加', () 
   assert.ok(Math.abs(total.cost - 0.003) < 1e-9)
 })
 
-test('工具來回：AI 要工具 → 執行 → 帶結果再問；每輪都帶 strict 工具、預設模型、Haiku 備援、provider、max_tokens 1500', async () => {
+test('工具來回：AI 要工具 → 執行 → 帶結果再問；每輪都帶 strict 工具、預設模型、Haiku 備援、provider、max_tokens 2500', async () => {
   _strictRejected.clear()
   const stream = scriptedStream([
     { text: [], toolCalls: [{ id: 'c1', name: 'searchGuide', arguments: '{"query":"今日旬牌"}' }] },
@@ -648,7 +651,7 @@ test('工具來回：AI 要工具 → 執行 → 帶結果再問；每輪都帶 
   assert.equal(stream.calls.length, 2)
   for (const call of stream.calls) {
     assert.equal(call.model, ASSISTANT_MODEL)
-    assert.equal(call.maxTokens, 1500)
+    assert.equal(call.maxTokens, 2500)
     assert.equal(call.fallback, ASSISTANT_FALLBACK_MODEL)
     assert.deepEqual(call.provider, ASSISTANT_PROVIDER)
     assert.equal(call.effort, 'low')
@@ -1184,6 +1187,24 @@ test('API：產生途中聊天室被刪掉（介面 C）→ 回答不寫入、�
   }
 })
 
+test('API：產生途中刪帳號（accountDeletion 依 user 刪聊天室與訊息）→ 產生中的回答也不留下（S4）', async () => {
+  const ctx = await createApp({ rounds: [{ text: ['一', '二', '三'], wait: 80 }] })
+  try {
+    const { id } = await newConversation(ctx)
+    const sending = ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '問題' } })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    const user = new mongoose.Types.ObjectId(USERS.member.userId)
+    await ctx.Conversation.deleteMany({ user })
+    await ctx.Message.deleteMany({ user })
+    const res = await sending
+    assert.equal(res.data.at(-1).message, null)
+    assert.equal(ctx.Message.rows.length, 0)
+    assert.equal(ctx.Conversation.rows.length, 0)
+  } finally {
+    await ctx.close()
+  }
+})
+
 test('API：固定答案寫入時聊天室剛好被刪掉（介面 C）→ 404、不留訊息', async () => {
   const ctx = await createApp()
   try {
@@ -1194,6 +1215,130 @@ test('API：固定答案寫入時聊天室剛好被刪掉（介面 C）→ 404�
     ctx.Conversation.findOneAndUpdate = original
     assert.equal(res.status, 404)
     assert.equal(ctx.Message.rows.length, 0)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API：使用者中途停止 → 存成 stopped、照算次數；已跑完的工具來回費用記進月預算（S3）', async () => {
+  const ctx = await createApp({
+    rounds: [
+      { toolCalls: [{ id: 't1', name: 'siteHelp', arguments: '{"query":"次數"}' }], usage: { prompt_tokens: 3000, completion_tokens: 30, cost: 0.0007 } },
+      { text: ['第一段', '第二段', '第三段', '第四段'], wait: 60 },
+    ],
+  })
+  try {
+    const { id } = await newConversation(ctx)
+    const controller = new AbortController()
+    const sending = fetch(`${ctx.base}/conversations/${id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-user': 'member' },
+      body: JSON.stringify({ content: '每天幾則' }),
+      signal: controller.signal,
+    }).then((response) => response.text()).catch(() => null)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    controller.abort()
+    await sending
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const reply = ctx.Message.rows.find((row) => row.role === 'assistant')
+    assert.equal(reply.status, 'stopped')
+    assert.match(reply.content, /第一段/)
+    const usage = ctx.Usage.rows.filter((row) => row.kind === 'assistant')
+    assert.equal(usage.length, 1, '停止的照算次數')
+    assert.equal(usage[0].cost, 0.0007, '已跑完的那一輪費用記進月預算')
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API：開始產生前就出錯（例如讀歷史時資料庫出錯）→ 這次的問題刪掉，重試時歷史裡不會出現兩次（S7）', async () => {
+  const ctx = await createApp()
+  try {
+    const { id } = await newConversation(ctx)
+    const original = ctx.Message.find
+    ctx.Message.find = () => {
+      throw new Error('資料庫暫時連不上')
+    }
+    const failed = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '問題' } })
+    ctx.Message.find = original
+    assert.equal(failed.status, 500)
+    assert.equal(ctx.Message.rows.length, 0, '沒有回答的問題不留')
+    assert.equal(ctx.Usage.rows.length, 0, '還沒開始產生，不記次數')
+    await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '問題' } })
+    assert.deepEqual(ctx.Message.rows.map((row) => row.role), ['user', 'assistant'])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API：問題存好、還沒開始產生就斷線 → 不記次數、不留空白回答，問題也刪掉（N10）', async () => {
+  const ctx = await createApp()
+  try {
+    const { id } = await newConversation(ctx)
+    const original = ctx.Message.find
+    // 讀歷史時慢一點，讓斷線發生在「問題已存、還沒開始產生」之間
+    ctx.Message.find = (...args) => {
+      const query = original.apply(ctx.Message, args)
+      const lean = query.lean?.bind(query)
+      const slow = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        return lean ? lean() : query
+      }
+      return { sort: () => ({ limit: () => ({ select: () => ({ lean: slow }) }) }) }
+    }
+    const controller = new AbortController()
+    const sending = fetch(`${ctx.base}/conversations/${id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-user': 'member' },
+      body: JSON.stringify({ content: '問題' }),
+      signal: controller.signal,
+    }).catch(() => null)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    controller.abort()
+    await sending
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    ctx.Message.find = original
+    assert.equal(ctx.stream.calls.length, 0)
+    assert.equal(ctx.Usage.rows.length, 0)
+    assert.equal(ctx.Message.rows.length, 0)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API：AI 拒絕產生 → error 事件說明換個問法；問題與出錯的那則留著，可以「再試一次」（重新產生）', async () => {
+  const { NarrationRefusedError } = require('../src/services/narrationService')
+  const ctx = await createApp()
+  try {
+    const { id } = await newConversation(ctx)
+    ctx.stream.override = async () => {
+      throw new NarrationRefusedError('拒絕')
+    }
+    const refused = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '問題' } })
+    ctx.stream.override = null
+    assert.equal(refused.data.at(-1).type, 'error')
+    assert.match(refused.data.at(-1).message, /換個問法/)
+    const failed = ctx.Message.rows.find((row) => row.role === 'assistant')
+    assert.equal(failed.status, 'error')
+    assert.equal(ctx.Usage.rows.filter((row) => row.kind === 'assistant').length, 0, '沒看到內容：退還次數')
+    const retry = await ctx.call('POST', `/conversations/${id}/messages`, { body: { regenerateOf: String(failed._id) } })
+    assert.equal(retry.data.at(-1).type, 'done')
+    assert.deepEqual(ctx.Message.rows.map((row) => row.role), ['user', 'assistant'])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API：回答因為長度上限被截斷 → 訊息的 truncated 是 true（S8），列表也看得到', async () => {
+  const ctx = await createApp({ rounds: [{ text: ['寫到一半'], finishReason: 'length' }, { text: ['完整的回答'] }] })
+  try {
+    const { id } = await newConversation(ctx)
+    const res = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '問題一' } })
+    assert.equal(res.data.at(-1).message.truncated, true)
+    const ok = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '問題二' } })
+    assert.equal(ok.data.at(-1).message.truncated, false)
+    const list = await ctx.call('GET', `/conversations/${id}/messages`)
+    assert.deepEqual(list.data.messages.filter((m) => m.role === 'assistant').map((m) => m.truncated), [false, true])
   } finally {
     await ctx.close()
   }
@@ -1346,7 +1491,7 @@ test('API：舊內容超出視窗 → 先壓成摘要（記 assistantSummary 用
   }
 })
 
-test('API：摘要失敗 → 照常回答（只送最近的原文），摘要不更新；已花的費用記 assistantSummary', async () => {
+test('API：摘要失敗 → 照常回答；改用不花錢的節錄當摘要並推進進度（下一則不再重試）；已花的費用記 assistantSummary', async () => {
   const ctx = await createApp({ rounds: [{ error: 'OpenRouter 回覆超過 max_tokens 被截斷', errorUsage: { prompt_tokens: 9000, completion_tokens: 800, cost: 0.0004 } }, { text: ['新的回答'] }] })
   try {
     const { id } = await newConversation(ctx)
@@ -1358,8 +1503,10 @@ test('API：摘要失敗 → 照常回答（只送最近的原文），摘要不
     const res = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '新問題' } })
     assert.equal(res.data.at(-1).type, 'done')
     assert.equal(res.data.at(-1).message.content, '新的回答')
-    assert.ok(!ctx.Conversation.rows[0].summary)
-    assert.ok(!ctx.Conversation.rows[0].summaryUpTo)
+    assert.match(ctx.Conversation.rows[0].summary, /^- (使用者問|小助手答)：字/)
+    assert.ok(ctx.Conversation.rows[0].summaryUpTo)
+    // 節錄當成摘要送給 AI
+    assert.match(ctx.stream.calls[1].messages[0].content[1].text, /使用者問：字|小助手答：字/)
     const sent = ctx.stream.calls[1].messages
     const sentTokens = sent.slice(1).reduce((sum, m) => sum + estimateTokens(m.content), 0)
     assert.ok(sentTokens <= LIMITS.recentTokens + 100, `送出 ${sentTokens} token`)
@@ -1367,6 +1514,11 @@ test('API：摘要失敗 → 照常回答（只送最近的原文），摘要不
     const summaryRows = ctx.Usage.rows.filter((row) => row.kind === 'assistantSummary')
     assert.equal(summaryRows.length, 1)
     assert.equal(summaryRows[0].cost, 0.0004)
+    // 下一則：摘要進度已經推進，不再呼叫摘要
+    const next = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '再問' } })
+    assert.equal(next.data.at(-1).type, 'done')
+    assert.equal(ctx.stream.calls.length, 3)
+    assert.doesNotMatch(ctx.stream.calls[2].messages[0].content[0].text, /整理一段網站小助手的對話/)
   } finally {
     await ctx.close()
   }

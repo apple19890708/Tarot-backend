@@ -90,6 +90,8 @@ async function runAssistantTurn({
   executeTool,
   onDelta,
   onStatus = () => {},
+  // 每一輪結束時回報累計用量（S3：中途停止時，已跑完的工具來回費用也要記進月預算）
+  onUsage = () => {},
   signal,
   search = false,
   model = ASSISTANT_MODEL,
@@ -154,6 +156,7 @@ async function runAssistantTurn({
     }
     usage = mergeUsage(usage, result?.usage)
     resultModel = result?.model || resultModel
+    onUsage(usage, resultModel)
     annotations.push(...(result?.annotations || []))
     // 超過 max_tokens 被截斷：已經寫出來的就是回答（工具呼叫可能只拼了一半，不執行）
     if (result?.finishReason === 'length') {
@@ -201,7 +204,7 @@ async function summarize({ stream, messages, signal, model = ASSISTANT_MODEL, fa
     fallback,
     provider,
     effort: LIMITS.effort,
-    maxTokens: 800,
+    maxTokens: LIMITS.summaryMaxTokens,
     includeUsage: true,
     // 推理也算在 800 裡：超過上限時已經寫出的就當摘要（不然每則都重試、每次都失敗）
     allowTruncated: true,
