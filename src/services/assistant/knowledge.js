@@ -1,7 +1,7 @@
 // v32 小助手的網站知識（不呼叫 AI）：
 //   - 功能說明 src/data/assistant/siteHelp.md（siteHelp 工具查）
 //   - 學習手冊 src/data/guideContent/*.md（searchGuide 工具查；由 scripts/syncGuideContent.js 從前端複製，D9）
-//   - 快速提問與名詞小辭典的固定答案 src/data/assistant/quickAnswers.js（D11：不扣次數、不花錢）
+//   - 名詞小辭典的固定答案 src/data/assistant/glossary.js（D11：不扣次數、不花錢；快速提問 2026-12-09 拿掉）
 // 全部在建立 router 時載入並檢查格式，檔案缺了或格式錯，部署啟動時就失敗（同 guideReadings 的作法）。
 // 記憶體：手冊全文約 190KB、功能說明幾十 KB，常駐沒問題；搜尋只做字串比對，不建索引。
 const fs = require('fs')
@@ -141,32 +141,20 @@ function loadGuideContent(dir = GUIDE_DIR) {
   })
 }
 
-// ---- 快速提問與名詞小辭典 ----
+// ---- 名詞小辭典 ----
 
 const ID_PATTERN = /^[a-z0-9-]{2,60}$/
 
-function validateQuickAnswers({ PAGE_PROMPTS, GLOSSARY }) {
+function validateGlossary({ GLOSSARY }) {
   const ids = new Set()
-  const takeId = (id, where) => {
-    if (!ID_PATTERN.test(id || '')) throw new Error(`快速提問的 id 格式不對：${where}`)
-    if (ids.has(id)) throw new Error(`快速提問的 id 重複：${id}`)
+  const takeId = (id) => {
+    if (!ID_PATTERN.test(id || '')) throw new Error(`名詞的 id 格式不對：${id}`)
+    if (ids.has(id)) throw new Error(`名詞的 id 重複：${id}`)
     ids.add(id)
-  }
-  const prompts = new Map()
-  const pageLabels = new Map()
-  for (const [page, entry] of Object.entries(PAGE_PROMPTS || {})) {
-    if (!entry?.label || !Array.isArray(entry.prompts) || !entry.prompts.length) throw new Error(`快速提問的頁面「${page}」缺 label 或 prompts。`)
-    pageLabels.set(page, entry.label)
-    for (const prompt of entry.prompts) {
-      takeId(prompt.id, page)
-      if (!prompt.question || prompt.question.length > 30) throw new Error(`快速提問 ${prompt.id} 的題目要 1～30 字。`)
-      if (!prompt.ai && !prompt.answer) throw new Error(`快速提問 ${prompt.id} 沒有答案，也沒有標 ai。`)
-      prompts.set(prompt.id, { ...prompt, page, ai: Boolean(prompt.ai) })
-    }
   }
   const terms = new Map()
   const glossary = (GLOSSARY || []).map((entry) => {
-    takeId(entry.id, 'glossary')
+    takeId(entry.id)
     if (!entry.term || !entry.answer) throw new Error(`名詞 ${entry.id} 缺 term 或 answer。`)
     for (const name of [entry.term, ...(entry.aliases || [])]) {
       const key = normalizeQuestion(name)
@@ -177,7 +165,7 @@ function validateQuickAnswers({ PAGE_PROMPTS, GLOSSARY }) {
     if (entry.chapter && !GUIDE_CHAPTERS.includes(entry.chapter)) throw new Error(`名詞 ${entry.id} 的章節不存在：${entry.chapter}`)
     return { ...entry, aliases: [...(entry.aliases || [])] }
   })
-  return { prompts, pageLabels, glossary, terms }
+  return { glossary, terms }
 }
 
 // 問句正規化：比對「名詞完全對上」用。去掉標點空白，再去掉頭尾的問法（「請問」「什麼是」「…是什麼意思」）
@@ -204,46 +192,22 @@ function normalizeQuestion(text) {
 }
 
 /**
- * 建立網站知識。測試可以注入自己的內容（siteHelpText、guideDir、quickAnswers）
+ * 建立網站知識。測試可以注入自己的內容（siteHelpText、guideDir、glossary）
  */
-function createKnowledge({ siteHelpText = null, guideDir = GUIDE_DIR, quickAnswers = null } = {}) {
+function createKnowledge({ siteHelpText = null, guideDir = GUIDE_DIR, glossary = null } = {}) {
   const siteHelp = parseSiteHelp(siteHelpText ?? fs.readFileSync(SITE_HELP_FILE, 'utf8'))
   const guide = loadGuideContent(guideDir)
-  const quick = validateQuickAnswers(quickAnswers || require('../../data/assistant/quickAnswers'))
-  const glossaryById = new Map(quick.glossary.map((entry) => [entry.id, entry]))
+  const fixed = validateGlossary(glossary || require('../../data/assistant/glossary'))
+  const glossaryById = new Map(fixed.glossary.map((entry) => [entry.id, entry]))
 
-  // 問題剛好是快速提問的題目、或名詞小辭典的名詞（含別名）→ 固定答案；沒有回 null
+  // 問題剛好是名詞小辭典的名詞（含別名）→ 固定答案；沒有回 null
   function matchFixed(question) {
     const key = normalizeQuestion(question)
     if (!key) return null
-    const termId = quick.terms.get(key)
-    if (termId) {
-      const entry = glossaryById.get(termId)
-      return { id: entry.id, answer: glossaryAnswer(entry) }
-    }
-    for (const prompt of quick.prompts.values()) {
-      if (prompt.answer && normalizeQuestion(prompt.question) === key) return { id: prompt.id, answer: prompt.answer }
-    }
-    return null
-  }
-
-  // quickId → { question, answer（null＝要問 AI） }；不存在回 null
-  function quickById(id) {
-    const prompt = quick.prompts.get(id)
-    if (prompt) return { id, question: prompt.question, answer: prompt.ai ? null : prompt.answer }
-    const entry = glossaryById.get(id)
-    if (entry) return { id, question: `${entry.term}是什麼？`, answer: glossaryAnswer(entry) }
-    return null
-  }
-
-  // GET /quick-answers 的內容：不含答案
-  function quickList() {
-    const pages = {}
-    for (const prompt of quick.prompts.values()) {
-      pages[prompt.page] ||= { label: quick.pageLabels.get(prompt.page), prompts: [] }
-      pages[prompt.page].prompts.push({ id: prompt.id, question: prompt.question, ai: prompt.ai })
-    }
-    return { pages, glossary: quick.glossary.map(({ id, term, aliases, chapter }) => ({ id, term, aliases, chapter: chapter || null })) }
+    const termId = fixed.terms.get(key)
+    if (!termId) return null
+    const entry = glossaryById.get(termId)
+    return { id: entry.id, answer: glossaryAnswer(entry) }
   }
 
   return {
@@ -253,8 +217,6 @@ function createKnowledge({ siteHelpText = null, guideDir = GUIDE_DIR, quickAnswe
     searchGuide: (query, options) => searchSections(guide, query, options),
     guideSections: (chapter) => guide.filter((section) => section.chapter === chapter),
     matchFixed,
-    quickById,
-    quickList,
   }
 }
 
@@ -266,4 +228,4 @@ function glossaryAnswer(entry) {
   return `${entry.answer}\n\n想多看一點：托特學習手冊第 ${CHAPTER_LINKS.get(entry.chapter)} 章。`
 }
 
-module.exports = { createKnowledge, parseSiteHelp, parseGuideChapter, loadGuideContent, validateQuickAnswers, normalizeQuestion, queryTerms, searchSections, squash }
+module.exports = { createKnowledge, parseSiteHelp, parseGuideChapter, loadGuideContent, validateGlossary, normalizeQuestion, queryTerms, searchSections, squash }

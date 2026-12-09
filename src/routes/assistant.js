@@ -1,6 +1,5 @@
 // v32 AI 小助手 API（詳見 doc/v32-ai-assistant-plan.md 2-7）。掛在 /api/assistant，整個 router 要登入，只看得到自己的。
 //
-//   GET    /quick-answers                 各頁快速提問與名詞清單（不含答案，帶 ETag）
 //   GET    /usage                         今天剩幾則、幾次搜尋、是否因月預算暫停
 //   GET    /conversations?cursor=         聊天室列表（第一頁另外附釘選的）
 //   POST   /conversations                 開新聊天室（AI 權限；可帶 continueFrom 接續）
@@ -26,7 +25,6 @@ const { userCanUseAi } = require('../middleware/auth')
 const { isNarrationAvailable, streamChat } = require('../services/narrationService')
 const { streamAiResponse, watchClose, endAborted, BUSY_MESSAGE } = require('../services/aiStream')
 const { startNdjson } = require('../lib/ndjsonStream')
-const { precompressJson, sendPrecompressed } = require('../lib/precompressedJson')
 const { LIMITS } = require('../services/assistant/config')
 const { createAssistantQuota } = require('../services/assistant/quota')
 const { createKnowledge, normalizeQuestion } = require('../services/assistant/knowledge')
@@ -138,7 +136,6 @@ function createAssistantRouter({
   router.use(requireAuth)
 
   const deps = { knowledge, records, findTarotCard, market, canUseStock, now }
-  const quickPayload = precompressJson(knowledge.quickList())
 
   const requireAi = (req, res, next) => (userCanUseAi(req.user) ? next() : res.status(403).json({ message: AI_DENIED }))
 
@@ -171,8 +168,6 @@ function createAssistantRouter({
     await Message.deleteMany({ user: userId, conversation: { $in: ids } })
     await Conversation.deleteMany({ user: userId, _id: { $in: ids } })
   }
-
-  router.get('/quick-answers', sendPrecompressed(quickPayload, { cacheControl: 'private, max-age=300' }))
 
   router.get('/usage', async (req, res, next) => {
     try {
@@ -320,22 +315,16 @@ function createAssistantRouter({
       if (content.length > LIMITS.contentMax) return { error: `問題最多 ${LIMITS.contentMax} 字。` }
       if (!content) content = null
     }
-    let quickId = null
-    if (body.quickId !== undefined && body.quickId !== null) {
-      if (typeof body.quickId !== 'string' || !/^[a-z0-9-]{2,60}$/.test(body.quickId)) return { error: 'quickId 格式不正確。' }
-      quickId = body.quickId
-    }
     let regenerateOf = null
     if (body.regenerateOf !== undefined && body.regenerateOf !== null) {
       if (!isRecordId(body.regenerateOf)) return { error: 'regenerateOf 格式不正確。' }
       regenerateOf = body.regenerateOf
     }
     if (body.search !== undefined && typeof body.search !== 'boolean') return { error: 'search 要是 true 或 false。' }
-    if (quickId && regenerateOf) return { error: 'quickId 和 regenerateOf 不能同時送。' }
-    if (!content && !quickId && !regenerateOf) return { error: '請輸入問題。' }
+    if (!content && !regenerateOf) return { error: '請輸入問題。' }
     const context = parseContext(body.context)
     if (context.error) return { error: context.error }
-    return { content, quickId, regenerateOf, search: body.search === true, context: context.value }
+    return { content, regenerateOf, search: body.search === true, context: context.value }
   }
 
   // 固定答案、共用快取命中：一樣走串流（start → 一個 delta → done），不扣次數
@@ -380,14 +369,8 @@ function createAssistantRouter({
       // 重新產生的對象在上鎖後才查：同一人前一則還在產生時，要等它存好（被取代時會存成 stopped）
       let question = parsed.content
 
-      // 固定答案（D11）：快速提問有寫好答案的、問題剛好是名詞小辭典的名詞
+      // 固定答案（D11）：問題剛好是名詞小辭典的名詞（快速提問 2026-12-09 拿掉）
       const contextLabel = parsed.context?.label || ''
-      if (parsed.quickId) {
-        const quick = knowledge.quickById(parsed.quickId)
-        if (!quick) return res.status(400).json({ message: '找不到這個快速提問。' })
-        if (quick.answer) return sendInstant(res, { req, conversation, question: quick.question, answer: quick.answer, source: 'site', contextLabel })
-        question = quick.question
-      }
       if (!parsed.regenerateOf && !parsed.search) {
         const fixed = knowledge.matchFixed(question)
         if (fixed) return sendInstant(res, { req, conversation, question, answer: fixed.answer, source: 'site', contextLabel })

@@ -42,7 +42,7 @@
 - 後端依 id **自己查資料**組成脈絡（CLAUDE.md「不信任前端資料」）：紀錄只查屬於本人的；牌義、規則引擎分析、今日星空由後端重算。
 - 視窗輸入框上方顯示「已附上：托特學習手冊・第 7 章 案例 8」的小標籤，可以按 × 拿掉（這一則不附畫面）。
 - 每則訊息存下當時的脈絡**標籤**（不存整份脈絡），歷史頁看得到「這題是在哪一頁問的」。
-- 每頁可以給 2～3 個「快速提問」（例如學習手冊：「這段在說什麼？」「今日旬牌是什麼？」），點了直接送出。
+- ~~每頁可以給 2～3 個「快速提問」（例如學習手冊：「這段在說什麼？」「今日旬牌是什麼？」），點了直接送出。~~ 2026-12-09 使用者決定拿掉（見決議紀錄）。
 
 ### 2-3 網站知識（AI 可以呼叫的工具）
 
@@ -91,7 +91,6 @@
 
 | 方法 | 路徑 | 權限 | 說明 |
 |---|---|---|---|
-| GET | `/quick-answers` | 登入 | 各頁快速提問與名詞清單（D11，不含答案；帶 ETag，可回 304） |
 | GET | `/usage` | 登入 | 今天剩幾則、幾次搜尋、是否因月預算暫停 |
 | GET | `/conversations?cursor=` | 登入 | 聊天室列表（每頁 20，依最後活動時間；第一頁另外附全部釘選的） |
 | POST | `/conversations` | AI 權限 | 開新聊天室（可帶 `continueFrom`） |
@@ -109,7 +108,6 @@
 - 訊息 `message`：`{ id, conversationId, role: 'user'|'assistant', content, contextLabel, citations: [{ title, url }], searchedAt, tools: ['lookupCard', …], status: 'complete'|'stopped'|'error', source: 'ai'|'site'|'cache'|null, suggestSearch, createdAt }`。`source`：`site`＝網站寫好的固定答案、`cache`＝共用快取的回答、`ai`＝這次 AI 產生；使用者的訊息是 `null`。token 與費用不回傳。
 - 用量 `usage`：`{ limit, remaining, searchLimit, searchRemaining, resetAt, paused }`。admin 的 `limit`／`remaining` 是 `null`（不限）。`resetAt` 是台灣時間明天 0 點（ISO）。`paused` 平常是 `null`，月預算到了是 `{ scope: 'site'|'user', message, until }`（`until`：下個月 1 日 0 點）。
 
-**GET `/quick-answers`** → `{ pages: { [路由名稱]: { label, prompts: [{ id, question, ai }] } }, glossary: [{ id, term, aliases, chapter }] }`。`ai: false` 的題目有網站寫好的答案，送出時帶 `quickId`；`ai: true` 的要看畫面才答得出來，一樣帶 `quickId`，後端用題目文字問 AI。
 
 **GET `/conversations`** → `{ pinned: [conversation]（只有第一頁有，最多 20 個）, conversations: [conversation]（不含釘選的）, nextCursor }`；`nextCursor` 是不透明字串，`null` 表示沒有下一頁。
 
@@ -125,8 +123,7 @@
 
 | 欄位 | 說明 |
 |---|---|
-| `content` | 問題，1～1,000 字。帶 `quickId` 或 `regenerateOf` 時可省略 |
-| `quickId` | 點了快速提問或名詞：有固定答案的直接回（`source: 'site'`，不扣次數）；`ai: true` 的用題目文字問 AI |
+| `content` | 問題，1～1,000 字。帶 `regenerateOf` 時可省略。問題剛好是名詞小辭典的名詞（含別名）時直接回網站寫好的答案（`source: 'site'`，不扣次數） |
 | `context` | 畫面脈絡，見下方；省略或 `null`＝不附畫面 |
 | `search` | `true`＝這一則要上網查（使用者按了「上網查」），另外扣一次搜尋 |
 | `regenerateOf` | 重新產生：聊天室最後一則 AI 回答的 id，用它前面那個問題重答；新的完整產生（或被停止）後，舊的那則刪掉。不是最後一則回 409 `NOT_LATEST` |
@@ -213,7 +210,7 @@
 | # | 做法 | 省多少 |
 |---|---|---|
 | 1 | **模型用便宜的模型**：原本建議 Haiku 5.5（一則約 US$0.0015，Sonnet 5.5 約 US$0.028）；2026-12-09 預設改成 DeepSeek V4.1 Flash 1017（一則約 US$0.0004～0.0007，見 D3）。網站問答、查資料、解釋標示不需要最強的模型 | 約 98% |
-| 2 | **能不用 AI 就不用**：每頁的快速提問與常見名詞（「今日旬牌是什麼」「停滯是什麼」）用 Claude 事先寫好的答案直接顯示，標明「網站說明」，底下再給「還想問 → 問 AI」；問題和名詞小辭典、功能說明完全對上時也先回固定答案。這些不扣次數、不花錢 | 常見問題 100% |
+| 2 | **能不用 AI 就不用**：常見名詞（「今日旬牌是什麼」「停滯是什麼」）用 Claude 事先寫好的答案直接顯示，標明「網站說明」；問題和名詞小辭典完全對上時先回固定答案（各頁的快速提問 2026-12-09 拿掉）。這些不扣次數、不花錢 | 常見問題 100% |
 | 3 | **上網搜尋改成按了才搜**：用便宜模型時，一次搜尋費（約 US$0.007～0.01）是一則問答的 10 倍以上，是最大的單筆開銷。預設不搜，回答裡 AI 覺得需要網路資料時顯示「上網查」按鈕，使用者按了才搜；每次最多 3 筆結果，每天 5 次 | 搜尋費大多省下 |
 | 4 | **送給 AI 的內容變少**：系統提示精簡並快取；畫面脈絡只附定位標籤，細節讓 AI 用工具查（需要才查）；最近對話原文只留約 8k token；工具結果每個截到 2,000 字 | 輸入約省一半 |
 | 5 | **回答變短**：思考量設最低（`effort: low`，思考的 token 照輸出計費），`max_tokens` 1,500，提示要求先給簡短答案、使用者要求才展開 | 輸出約省一半 |
@@ -254,7 +251,7 @@
 
 | 階段 | 內容 | 狀態 |
 |---|---|---|
-| 0 | 決定第四節 D1～D11；Claude 撰寫系統提示（`src/services/assistant/prompt.js`）、功能說明（`src/data/assistant/siteHelp.md`，34 個主題）、快速提問與名詞（`src/data/assistant/quickAnswers.js`，15 頁、約 80 個名詞） | 完成（2026-12-09），內容待使用者看過 |
+| 0 | 決定第四節 D1～D11；Claude 撰寫系統提示（`src/services/assistant/prompt.js`）、功能說明（`src/data/assistant/siteHelp.md`，34 個主題）、名詞小辭典（`src/data/assistant/glossary.js`，80 個名詞；原本同檔的 15 頁快速提問 2026-12-09 拿掉） | 完成（2026-12-09），內容待使用者看過 |
 | 1 | 後端 Model（`AssistantConversation`／`AssistantMessage`／`AssistantAnswerCache`）、`/api/assistant`（2-7）、帳號刪除、上限與驗證、每日次數與月預算（`services/assistant/quota.js`） | 完成（2026-12-09，假串流測試） |
 | 2 | `streamChat` 加工具呼叫的來回（`services/assistant/chat.js`）、五個網站工具、畫面脈絡（`context.js`）、學習手冊同步（`scripts/syncGuideContent.js` → `src/data/guideContent/`） | 完成（2026-12-09，假串流測試；工具呼叫的串流格式待階段 8 實測） |
 | 3 | 長度控制：字數估算 token、最近原文 8k、超出的用小助手的模型壓成摘要（一次切到 4k，之後幾則不必再摘要）、聊天室 60 則／300k 上限與接續 | 完成（2026-12-09，假串流測試） |
@@ -278,9 +275,16 @@
 | D8 | 手機版 | 全螢幕 |
 | D9 | 學習手冊內容讓後端查得到 | 手冊 Markdown 在前端 repo。建議前端加一個同步腳本，把章節複製到後端 `src/data/guideContent/`，測試比對兩邊一致；另一個選擇是改由後端提供手冊全文（前端改抓 API） |
 | D10 | 月預算 | 全站每月 US$5、每人每月 US$1，到了暫停小助手並顯示說明（環境變數可調） |
-| D11 | 固定答案與共用快取 | 做：快速提問與常見名詞用網站寫好的答案；公開內容的問答共用快取 7 天 |
+| D11 | 固定答案與共用快取 | 做：常見名詞用網站寫好的答案；公開內容的問答共用快取 7 天。各頁的快速提問 2026-12-09 使用者決定拿掉 |
 
 ## 五、決議紀錄
+
+- 2026-12-09：**使用者決定拿掉快速提問**（輸入框上方那排按鈕，原話：「這個不需要」）。前端拿掉按鈕與呼叫（前端 6f29426）；後端跟著拿掉：
+  - `GET /api/assistant/quick-answers` 端點與送出問題的 `quickId` 欄位（現在只送 `quickId` 會回 400「請輸入問題」）。
+  - 15 頁、39 題的快速提問資料（PAGE_PROMPTS）。
+  - 資料檔改名為 `src/data/assistant/glossary.js`，只留名詞小辭典。打字問名詞時照樣回固定答案、不扣次數。
+  - 先前待確認的兩題快速提問：「塔羅紀錄」那題講「AI 解讀完整寫完會自動存」，siteHelp 也有同樣的句子。查了前端 `HomeView.vue` 的 `autoSaveNarration`：登入時解讀完成會自動建立或補存紀錄，說法正確，不用改。「帳號設定」那題列的刪除資料種類，siteHelp 的「刪除帳號與資料」也有，照 `accountDeletion.js` 補上股市分析紀錄、學習手冊書籤與 AI 小助手的聊天紀錄。
+  - 月預算暫停的訊息原本寫「網站說明（快速提問、名詞）仍然可以用」，改成「直接問名詞仍然會回網站寫好的說明」。
 
 - 2026-12-09：**附上紀錄時，回答要針對紀錄的內容**。使用者在塔羅紀錄頁附上「這次OKR面談會拿到好績效嗎？」，問「看不懂數字與元素裡的說明要表達什麼」，小助手卻回了通用的數字定義（「1 開始…」）。使用者：「我有附上這頁紀錄的話，他應該要針對內容回答我的問題，而不是回傳給我手冊的內容」。原因有三個：
   1. 畫面脈絡只放牌、牌陣與規則分析，沒放 `records.js` 已經查出來的當時 AI 解讀，「數字與元素」那段 AI 根本看不到。

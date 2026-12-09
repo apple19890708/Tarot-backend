@@ -8,7 +8,7 @@ const express = require('express')
 const mongoose = require('mongoose')
 
 const { SYSTEM_PROMPT, SEARCH_MARKER, buildSystemMessage, buildSummaryMessages } = require('../src/services/assistant/prompt')
-const { createKnowledge, parseSiteHelp, normalizeQuestion, validateQuickAnswers, queryTerms } = require('../src/services/assistant/knowledge')
+const { createKnowledge, parseSiteHelp, normalizeQuestion, validateGlossary, queryTerms } = require('../src/services/assistant/knowledge')
 const { parseContext, resolveContext, describeReading, splitNarration, matchNarrationSections, pickNarration } = require('../src/services/assistant/context')
 const { runAssistantTurn, summarize, createMarkerFilter, toCitations, mergeUsage, isStrictRejection, WEB_SEARCH_TOOL, _strictRejected } = require('../src/services/assistant/chat')
 const { createToolRunner, TOOL_NAMES, TOOL_DEFINITIONS, STRICT_TOOL_DEFINITIONS } = require('../src/services/assistant/tools')
@@ -21,18 +21,9 @@ const { USER_DATA_MODELS } = require('../src/services/accountDeletion')
 const MarketAiUsage = require('../src/models/MarketAiUsage')
 const { diffGuideContent, findSourceDir } = require('../scripts/syncGuideContent')
 
-// ---- 測試用的網站知識（快速提問與名詞自己給，不依賴正式檔案的內容） ----
+// ---- 測試用的網站知識（名詞自己給，不依賴正式檔案的內容） ----
 
-const QUICK = {
-  PAGE_PROMPTS: {
-    home: {
-      label: '塔羅占卜',
-      prompts: [
-        { id: 'home-how-to-draw', question: '怎麼抽牌？', answer: '在首頁輸入問題，按「抽牌」。' },
-        { id: 'home-explain', question: '畫面上這些標示是什麼意思？', ai: true },
-      ],
-    },
-  },
+const GLOSSARY_FIXTURE = {
   GLOSSARY: [
     { id: 'decan-today', term: '今日旬牌', aliases: ['今天的旬牌'], answer: '太陽今天走在哪一張數字牌的旬。', chapter: 'zodiac' },
     { id: 'retrograde', term: '逆行', aliases: [], answer: '行星看起來在倒退走。' },
@@ -48,7 +39,7 @@ const SITE_HELP = `# 網站功能說明
 關鍵詞：托特、紀錄、保存
 抽完牌按「保存」，之後在托特紀錄（/thoth/records）看得到。
 `
-const knowledge = createKnowledge({ siteHelpText: SITE_HELP, quickAnswers: QUICK })
+const knowledge = createKnowledge({ siteHelpText: SITE_HELP, glossary: GLOSSARY_FIXTURE })
 
 // ---- 假資料庫：只實作路由用到的查詢 ----
 
@@ -378,15 +369,16 @@ test('功能說明：正式檔案格式正確、主題夠多；格式錯就丟�
   assert.throws(() => parseSiteHelp('# 只有標題'), /沒有任何/)
 })
 
-test('快速提問與名詞：正式檔案格式正確、id 與名詞不重複', () => {
-  const quick = validateQuickAnswers(require('../src/data/assistant/quickAnswers'))
-  assert.ok(quick.prompts.size >= 20)
-  assert.ok(quick.glossary.length >= 40)
-  // 頁面 key 都是前端的路由名稱
-  const { PAGE_LABELS } = require('../src/services/assistant/context')
-  for (const prompt of quick.prompts.values()) assert.ok(Object.hasOwn(PAGE_LABELS, prompt.page), `未知的頁面 ${prompt.page}`)
-  assert.throws(() => validateQuickAnswers({ PAGE_PROMPTS: { home: { label: 'x', prompts: [{ id: 'a-b', question: 'q' }] } }, GLOSSARY: [] }), /沒有答案/)
-  assert.throws(() => validateQuickAnswers({ PAGE_PROMPTS: {}, GLOSSARY: [{ id: 'a1', term: '逆行', answer: 'x' }, { id: 'a2', term: '甲', aliases: ['逆行'], answer: 'y' }] }), /重複/)
+test('名詞小辭典：正式檔案格式正確、id 與名詞不重複；快速提問已拿掉（2026-12-09）', () => {
+  const data = require('../src/data/assistant/glossary')
+  assert.deepEqual(Object.keys(data), ['GLOSSARY'])
+  const fixed = validateGlossary(data)
+  assert.ok(fixed.glossary.length >= 40)
+  assert.throws(() => validateGlossary({ GLOSSARY: [{ id: 'a1', term: '逆行', answer: 'x' }, { id: 'a2', term: '甲', aliases: ['逆行'], answer: 'y' }] }), /重複/)
+  assert.throws(() => validateGlossary({ GLOSSARY: [{ id: 'a1', term: '逆行' }] }), /缺 term 或 answer/)
+  assert.ok(!fs.existsSync(path.join(__dirname, '../src/data/assistant/quickAnswers.js')))
+  assert.equal(knowledge.quickById, undefined)
+  assert.equal(knowledge.quickList, undefined)
 })
 
 test('名詞完全對上才回固定答案：「今日旬牌是什麼？」對、「今日旬牌和本命旬差在哪」不對', () => {
@@ -395,13 +387,9 @@ test('名詞完全對上才回固定答案：「今日旬牌是什麼？」對�
   assert.equal(knowledge.matchFixed('今日旬牌是什麼？').id, 'decan-today')
   assert.match(knowledge.matchFixed('今天的旬牌').answer, /托特學習手冊第 4 章/)
   assert.equal(knowledge.matchFixed('今日旬牌和本命旬差在哪'), null)
-  // 題目比對忽略標點與空白，其他字要完全一樣
-  assert.equal(knowledge.matchFixed('怎麼抽牌').id, 'home-how-to-draw')
-  assert.equal(knowledge.matchFixed('要怎麼抽牌'), null)
-  // 標 ai 的題目沒有固定答案
-  assert.equal(knowledge.matchFixed('畫面上這些標示是什麼意思？'), null)
-  assert.equal(knowledge.quickById('home-explain').answer, null)
-  assert.equal(knowledge.quickById('nope'), null)
+  // 比對忽略標點與空白，其他字要完全一樣
+  assert.equal(knowledge.matchFixed('逆行？').id, 'retrograde')
+  assert.equal(knowledge.matchFixed('水星逆行'), null)
 })
 
 test('搜尋：問句的虛詞不算，手冊找得到今日旬牌、功能說明找得到次數', () => {
@@ -896,26 +884,26 @@ test('API：送出問題 → start／delta／done 串流，存下兩則、記一
   }
 })
 
-test('API：固定答案（快速提問、名詞）不呼叫 AI、不扣次數，source 是 site；ai 題目用題目文字問 AI', async () => {
+test('API：打字問名詞 → 固定答案，不呼叫 AI、不扣次數，source 是 site；其他問題照常問 AI', async () => {
   const ctx = await createApp()
   try {
     const conversation = await newConversation(ctx)
-    let res = await ctx.call('POST', `/conversations/${conversation.id}/messages`, { body: { quickId: 'home-how-to-draw' } })
+    let res = await ctx.call('POST', `/conversations/${conversation.id}/messages`, { body: { content: '逆行是什麼意思' } })
     assert.deepEqual(eventTypes(res.data), ['start', 'delta', 'done'])
-    assert.equal(res.data[2].message.source, 'site')
-    assert.equal(res.data[0].userMessage.content, '怎麼抽牌？')
-    res = await ctx.call('POST', `/conversations/${conversation.id}/messages`, { body: { content: '逆行是什麼意思' } })
     assert.equal(res.data.at(-1).message.source, 'site')
+    assert.equal(res.data[0].userMessage.content, '逆行是什麼意思')
     assert.equal(res.data.at(-1).usage.remaining, 30)
-    res = await ctx.call('POST', `/conversations/${conversation.id}/messages`, { body: { quickId: 'decan-today' } })
+    res = await ctx.call('POST', `/conversations/${conversation.id}/messages`, { body: { content: '今天的旬牌？' } })
     assert.match(res.data.at(-1).message.content, /第 4 章/)
     assert.equal(ctx.stream.calls.length, 0)
     assert.equal(ctx.Usage.rows.length, 0)
-    // ai 題目
-    res = await ctx.call('POST', `/conversations/${conversation.id}/messages`, { body: { quickId: 'home-explain' } })
+    // 快速提問已拿掉：只送 quickId 沒有內容 → 400「請輸入問題」
+    const quick = await ctx.call('POST', `/conversations/${conversation.id}/messages`, { body: { quickId: 'home-how-to-draw' } })
+    assert.equal(quick.status, 400)
+    // 不是名詞：照常問 AI
+    res = await ctx.call('POST', `/conversations/${conversation.id}/messages`, { body: { content: '畫面上這些標示是什麼意思？' } })
     assert.equal(res.data.at(-1).message.source, 'ai')
     assert.equal(ctx.stream.calls[0].messages.at(-1).content, '畫面上這些標示是什麼意思？')
-    assert.equal((await ctx.call('POST', `/conversations/${conversation.id}/messages`, { body: { quickId: 'nope-nope' } })).status, 400)
   } finally {
     await ctx.close()
   }
@@ -1235,23 +1223,11 @@ test('API：每人最多 200 個聊天室，超過刪最舊的未釘選聊天室
   }
 })
 
-test('API：快速提問清單不含答案、帶 ETag 可回 304；用量端點的形狀', async () => {
+test('API：快速提問的端點已拿掉（404）；用量端點的形狀', async () => {
   const ctx = await createApp()
   try {
-    const res = await ctx.call('GET', '/quick-answers')
-    assert.equal(res.status, 200)
-    assert.deepEqual(res.data.pages.home.prompts[0], { id: 'home-how-to-draw', question: '怎麼抽牌？', ai: false })
-    assert.equal(res.data.pages.home.label, '塔羅占卜')
-    assert.equal(JSON.stringify(res.data).includes('按「抽牌」'), false, '不含答案')
-    assert.deepEqual(res.data.glossary[0], { id: 'decan-today', term: '今日旬牌', aliases: ['今天的旬牌'], chapter: 'zodiac' })
-    const etag = res.headers.get('etag')
-    assert.ok(etag)
-    // fetch 會自己改 Accept-Encoding，用 http.get 才帶得進同一個 ETag
-    const url = new URL(`${ctx.base}/quick-answers`)
-    const raw = (headers) => new Promise((resolve, reject) => require('http').get(url, { headers: { 'x-user': 'member', ...headers } }, (r) => (r.resume(), r.on('end', () => resolve(r)))).on('error', reject))
-    const plain = await raw({ 'Accept-Encoding': 'identity' })
-    assert.equal((await raw({ 'Accept-Encoding': 'identity', 'If-None-Match': plain.headers.etag })).statusCode, 304)
-    assert.equal(plain.headers['cache-control'], 'private, max-age=300')
+    // 預設的 404 是 HTML，ctx.call 會 parse JSON，所以直接用 fetch 看狀態
+    assert.equal((await fetch(`${ctx.base}/quick-answers`, { headers: { 'x-user': 'member' } })).status, 404)
     const usage = await ctx.call('GET', '/usage')
     assert.deepEqual(Object.keys(usage.data).sort(), ['limit', 'paused', 'remaining', 'resetAt', 'searchLimit', 'searchRemaining'])
     assert.equal(usage.data.limit, 30)
