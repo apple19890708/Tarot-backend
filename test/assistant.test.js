@@ -530,6 +530,18 @@ test('getMyRecord：帶當時的 AI 解讀（section 指定段落），上限 re
   assert.ok(LIMITS.recordToolChars > LIMITS.toolResultChars)
 })
 
+test('系統提示：小視窗好讀的排版——先一句結論再條列、一段最多兩三句、粗體只用在小標或關鍵句、不用「他」稱呼當時的解讀', () => {
+  const style = SYSTEM_PROMPT.slice(SYSTEM_PROMPT.indexOf('回答方式：'))
+  assert.match(style, /約 480px/)
+  assert.match(style, /先用一句話給結論，再逐點說明/)
+  assert.match(style, /一段最多兩三句；有兩個以上重點時用條列/)
+  assert.match(style, /粗體只用在每一點開頭的小標，或全篇最關鍵的一句/)
+  assert.match(style, /稱它「這段解讀」或「原文」/)
+  assert.match(style, /不要用「他」「它的意思是」/)
+  // 舊的「三到六句」已改掉（一段塞太多句，窄視窗裡變成一大片）
+  assert.doesNotMatch(SYSTEM_PROMPT, /三到六句/)
+})
+
 test('系統提示：附了紀錄就針對這一筆回答；解釋已有的解讀不算解牌', () => {
   assert.match(SYSTEM_PROMPT, /畫面脈絡附了一筆紀錄（或學習手冊的案例）時，他的問題預設是在問這一筆/)
   assert.match(SYSTEM_PROMPT, /通用的定義只當補充/)
