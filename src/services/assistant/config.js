@@ -19,6 +19,11 @@ const LIMITS = Object.freeze({
   // 每次送給 AI 的內容（2-5）：最近的原文約 8k token，加上系統提示、摘要、畫面脈絡約 12k
   recentTokens: 8000,
   contextChars: 2500,
+  // 附上紀錄或手冊案例時，「當時的 AI 解讀」另外放進畫面脈絡的上限（字）。中文約 1 字 1 token，
+  // 總共多 3～4k token；DeepSeek 每則多不到 US$0.0001（2026-12-09 協調：使用者附了紀錄，回答要針對紀錄的內容）
+  narrationChars: 4000,
+  // getMyRecord 的結果上限（含解讀段落；其他工具照 toolResultChars）
+  recordToolChars: 5000,
   summaryChars: 1200,
   // 聊天室上限（2-5）：60 則或累計約 300k token 就不能再送；50 則或 250k 先提示
   conversationMessages: 60,

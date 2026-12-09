@@ -2,7 +2,7 @@
 // 網站自己的資料優先於上網：比較準、也便宜。每個結果截到 2,000 字（2-10 第 4 項），只用在這一則，不存進歷史。
 // 個人資料只查得到本人的（getMyRecord 的條件一律帶 userId）；股票要有金融股市權限。
 const { LIMITS } = require('./config')
-const { clip, describeReading, isRecordId, RECORD_KINDS } = require('./context')
+const { clip, describeReading, pickNarration, isRecordId, RECORD_KINDS } = require('./context')
 const thothCards = require('../../data/thoth/cards')
 const lenormandCards = require('../../data/lenormand/cards')
 const { squash } = require('./knowledge')
@@ -41,10 +41,14 @@ const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'getMyRecord',
-      description: '查使用者自己的占卜紀錄。給 id 查那一筆；沒給 id 時查畫面上正在看的那筆，沒有就查最近一筆。',
+      description: '查使用者自己的占卜紀錄（牌、分析、當時的 AI 解讀）。給 id 查那一筆；沒給 id 時查畫面上正在看的那筆，沒有就查最近一筆。section 指定想看解讀的哪一段。',
       parameters: {
         type: 'object',
-        properties: { kind: { type: 'string', enum: ['tarot', 'lenormand', 'thoth'] }, id: { type: 'string' } },
+        properties: {
+          kind: { type: 'string', enum: ['tarot', 'lenormand', 'thoth'] },
+          id: { type: 'string' },
+          section: { type: 'string', description: '想看當時 AI 解讀的哪一段：段落小標或牌名，例如「數字與元素」' },
+        },
         required: ['kind'],
       },
     },
@@ -176,7 +180,7 @@ function createToolRunner({ deps, userId, user, contextRecord = null }) {
       return found.map((section) => `## ${section.chapterTitle}・${section.title}\n${clip(section.body, 700)}`).join('\n\n')
     },
 
-    async getMyRecord({ kind, id }) {
+    async getMyRecord({ kind, id, section }) {
       if (!RECORD_KINDS.includes(kind) || !deps.records?.[kind]) return 'kind 要是 tarot、lenormand 或 thoth。'
       let recordId = null
       if (id !== undefined && id !== null && id !== '') {
@@ -189,7 +193,9 @@ function createToolRunner({ deps, userId, user, contextRecord = null }) {
       if (!reading) return recordId ? '找不到這筆紀錄（只查得到你自己的）。' : '你還沒有這種紀錄。'
       const lines = [describeReading(reading, { title: '紀錄' })]
       if (reading.createdAt) lines.push(`保存時間：${new Date(reading.createdAt).toISOString().slice(0, 10)}`)
-      if (reading.narrationText) lines.push(`#### 當時的 AI 解讀（節錄）\n${clip(reading.narrationText, 600)}`)
+      // 當時的 AI 解讀：給了 section 就優先放那一段（畫面脈絡沒放全文的段落用這個查），上限 narrationChars
+      if (reading.narrationText) lines.push(pickNarration(reading.narrationText, { question: asText(section), title: '當時的 AI 解讀' }))
+      else lines.push('這筆紀錄沒有存 AI 解讀。')
       return lines.join('\n')
     },
 
@@ -215,7 +221,7 @@ function createToolRunner({ deps, userId, user, contextRecord = null }) {
       return '工具參數不是正確的 JSON。'
     }
     try {
-      return clip(await handlers[name](args), LIMITS.toolResultChars)
+      return clip(await handlers[name](args), name === 'getMyRecord' ? LIMITS.recordToolChars : LIMITS.toolResultChars)
     } catch (error) {
       console.error(`小助手工具 ${name} 失敗：`, error.message)
       return '這個工具暫時查不到資料。'

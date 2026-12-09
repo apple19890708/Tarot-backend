@@ -9,6 +9,7 @@ const lenormandReading = require('../lenormand/reading')
 const { cardBySlug: thothCardBySlug } = require('../../data/thoth/cards')
 const { PLANETS } = require('../../data/thoth/astrology')
 const { skyAt, isSupportedDate } = require('../../lib/astro/sky')
+const { squash } = require('./knowledge')
 
 // 前端路由名稱 → 給 AI 看的頁面名稱（白名單外的當成沒有）
 const PAGE_LABELS = Object.freeze({
@@ -146,6 +147,84 @@ function describeReading(reading, { title = '占卜結果' } = {}) {
   return lines.join('\n')
 }
 
+// ---- 當時的 AI 解讀：依問題挑段落（2026-12-09 使用者：「我有附上這頁紀錄的話，他應該要針對內容回答我的問題」）----
+
+// 解讀是 Markdown，用小標（# 到 ####，各 AI 的層級不一定）分段；第一個小標前的文字當成「開頭」
+function splitNarration(text) {
+  const sections = []
+  let current = { title: '', lines: [] }
+  for (const line of String(text || '').replace(/\r\n/g, '\n').split('\n')) {
+    const heading = /^#{1,4}\s+(.+?)\s*$/.exec(line)
+    if (heading) {
+      if (current.title || current.lines.join('').trim()) sections.push(current)
+      current = { title: heading[1].replace(/[*_]/g, '').trim(), lines: [] }
+    } else {
+      current.lines.push(line)
+    }
+  }
+  if (current.title || current.lines.join('').trim()) sections.push(current)
+  return sections
+    .map((section) => ({ title: section.title || '開頭', body: section.lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() }))
+    .filter((section) => section.body || section.title !== '開頭')
+}
+
+// 小標拆成可比對的詞（「風：想法——寶劍二」→ 風、想法、寶劍二），一個字的不比（太容易誤中）
+function headingTerms(title) {
+  const whole = squash(title)
+  const parts = String(title)
+    .split(/[\s:：、，,。（）()「」—–\-/]+/)
+    .map(squash)
+    .filter((part) => part.length >= 2)
+  return [...new Set([whole, ...parts].filter((part) => part.length >= 2))]
+}
+
+/** 問題提到的段落（比對小標；問題裡出現小標或小標的一部分，例如「數字與元素」「寶劍二」） */
+function matchNarrationSections(sections, question) {
+  const key = squash(question)
+  if (!key) return []
+  return sections.filter((section) => headingTerms(section.title).some((term) => key.includes(term)))
+}
+
+/**
+ * 把當時的 AI 解讀放進給 AI 的內容：
+ *   - 全文放得下（≤ budget）就放全文
+ *   - 放不下：先列出全部小標；問題提到的段落放全文，再放開頭（通常是結論），其餘依序放到上限；
+ *     沒放的段落列出小標，告訴 AI 可以用 getMyRecord 的 section 查
+ * 回傳文字（沒有解讀時回空字串）
+ */
+function pickNarration(text, { question = '', budget = LIMITS.narrationChars, title = '當時的 AI 解讀', sourceNote = '' } = {}) {
+  const sections = splitNarration(text)
+  if (!sections.length) return ''
+  const render = (section) => `##### ${section.title}\n${section.body}`
+  const header = [`#### ${title}${sourceNote ? `（${sourceNote}）` : ''}`]
+  const full = sections.map(render).join('\n\n')
+  if (full.length <= budget) return [...header, full].join('\n')
+
+  header.push(`段落：${sections.map((section) => section.title).join('、')}`)
+  const matched = matchNarrationSections(sections, question)
+  const order = [...matched, sections[0], ...sections].filter((section, index, list) => list.indexOf(section) === index)
+  const chosen = new Map()
+  let left = budget
+  for (const section of order) {
+    const block = render(section)
+    const important = matched.includes(section) || section === sections[0]
+    if (block.length <= left) {
+      chosen.set(section, block)
+      left -= block.length + 2
+    } else if (important && left > 200) {
+      // 問題問的那段（或開頭）太長：截到剩下的額度，不整段丟掉
+      chosen.set(section, `${clip(block, left - 20)}\n（這段後面還有，沒有放進來）`)
+      left = 0
+    }
+    if (left <= 200) break
+  }
+  const included = sections.filter((section) => chosen.has(section))
+  const omitted = sections.filter((section) => !chosen.has(section))
+  const lines = [...header, included.map((section) => chosen.get(section)).join('\n\n')]
+  if (omitted.length) lines.push(`（沒有放全文的段落：${omitted.map((section) => section.title).join('、')}。需要時用 getMyRecord 的 section 查）`)
+  return lines.join('\n')
+}
+
 // ---- 解析畫面脈絡 ----
 
 /**
@@ -167,9 +246,11 @@ function cacheScopeOf(context) {
   return scope.join('|')
 }
 
-async function resolveContext(context, { userId, user, deps }) {
+async function resolveContext(context, { userId, user, deps, question = '' }) {
   if (!context) return { text: '', label: '', cacheScope: 'none', record: null }
   const parts = []
+  // 當時的 AI 解讀（紀錄）或範例解讀（手冊案例）：另外算上限，不和上面的牌、分析搶 contextChars
+  let narration = ''
   let personal = false
   let record = null
   const scope = [context.page || '-']
@@ -184,7 +265,10 @@ async function resolveContext(context, { userId, user, deps }) {
     scope.push(`guide:${guide.chapter}:${guide.section || ''}`)
     if (guide.chapter === 'ai-readings' && guide.section) {
       const found = guideReadingByKey().get(guide.section)
-      if (found) parts.push(describeReading(found.reading, { title: `正在看的案例：${found.title}` }))
+      if (found) {
+        parts.push(describeReading(found.reading, { title: `正在看的案例：${found.title}` }))
+        narration = pickNarration(found.narrationText, { question, title: '這個案例的範例解讀', sourceNote: '網站撰寫的示範' })
+      }
     } else if (guide.section) {
       parts.push(`段落：${guide.section}`)
     }
@@ -199,6 +283,8 @@ async function resolveContext(context, { userId, user, deps }) {
     if (reading) {
       record = recordRef
       parts.push(describeReading(reading, { title: `正在看的${RECORD_LABELS[recordRef.kind]}` }))
+      if (reading.createdAt) parts.push(`- 保存時間：${new Date(reading.createdAt).toISOString().slice(0, 10)}`)
+      narration = reading.narrationText ? pickNarration(reading.narrationText, { question, title: '這筆紀錄當時的 AI 解讀' }) : '- 這筆紀錄沒有存 AI 解讀。'
     }
   }
 
@@ -218,7 +304,7 @@ async function resolveContext(context, { userId, user, deps }) {
   }
 
   return {
-    text: clip(parts.join('\n'), LIMITS.contextChars),
+    text: [clip(parts.join('\n'), LIMITS.contextChars), narration].filter(Boolean).join('\n'),
     label: context.label || '',
     cacheScope: personal ? null : cacheScopeOf(context) ?? scope.join('|'),
     record,
@@ -241,9 +327,24 @@ function buildDraw(draw, now) {
 let guideReadingMap = null
 function guideReadingByKey() {
   if (!guideReadingMap) {
-    guideReadingMap = new Map(buildGuideReadings().readings.map((item) => [item.key, { reading: item.reading, title: oneLine(item.reading.question, 60) }]))
+    guideReadingMap = new Map(
+      buildGuideReadings().readings.map((item) => [item.key, { reading: item.reading, title: oneLine(item.reading.question, 60), narrationText: item.narration?.text || '' }]),
+    )
   }
   return guideReadingMap
 }
 
-module.exports = { PAGE_LABELS, RECORD_KINDS, parseContext, resolveContext, cacheScopeOf, describeReading, clip, oneLine, isRecordId }
+module.exports = {
+  PAGE_LABELS,
+  RECORD_KINDS,
+  parseContext,
+  resolveContext,
+  cacheScopeOf,
+  describeReading,
+  splitNarration,
+  matchNarrationSections,
+  pickNarration,
+  clip,
+  oneLine,
+  isRecordId,
+}

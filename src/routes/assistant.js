@@ -440,7 +440,7 @@ function createAssistantRouter({
           question = userMessage.content
         }
         // 畫面脈絡：依 id 自己查（只查本人的）。放在次數與預算檢查之後：用完的人不再觸發股票下載或重建紀錄
-        const resolved = await resolveContext(parsed.context, { userId, user: req.user, deps })
+        const resolved = await resolveContext(parsed.context, { userId, user: req.user, deps, question })
         if (controller.signal.aborted) return endAborted(res)
         await answerWithAi({ req, res, controller, conversation: current, question, previous, userMessage, contextLabel, resolved, search: parsed.search, cacheKey: key })
       } finally {

@@ -127,7 +127,7 @@ async function runCase({ item, model, stream, deps, now = new Date() }) {
   const userId = '64b000000000000000000001'
   const parsed = parseContext(item.context ?? null)
   if (parsed.error) throw new Error(`題目 ${item.id} 的 context 不正確：${parsed.error}`)
-  const resolved = await resolveContext(parsed.value, { userId, user: { role: 'member' }, deps })
+  const resolved = await resolveContext(parsed.value, { userId, user: { role: 'member' }, deps, question: item.question })
   const tools = createToolRunner({ deps, userId, user: { role: 'member' }, contextRecord: resolved.record })
   const toolCalls = []
   let text = ''
