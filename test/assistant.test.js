@@ -420,16 +420,27 @@ test('學習手冊內容：九章都載入，元件標記與註解拿掉；和�
 
 // ================= 畫面脈絡 =================
 
-test('畫面脈絡的驗證：白名單外的頁面當成沒有，格式錯回錯誤', () => {
+test('畫面脈絡的驗證：白名單外的頁面當成沒有；格式錯的 refs 當成沒附（介面 D），context 不是物件、標籤太長照舊回錯誤', () => {
   assert.deepEqual(parseContext(undefined), { value: null })
   assert.equal(parseContext({ page: 'evil' }).value.page, null)
   assert.match(parseContext('x').error, /格式/)
   assert.match(parseContext({ label: 'x'.repeat(61) }).error, /60/)
-  assert.match(parseContext({ refs: { guide: { chapter: 'nope' } } }).error, /章節/)
-  assert.match(parseContext({ refs: { record: { kind: 'tarot', id: '123' } } }).error, /紀錄/)
-  assert.match(parseContext({ refs: { stock: { code: '23;30' } } }).error, /代號/)
-  assert.match(parseContext({ refs: { draw: { kind: 'tarot' } } }).error, /占卜結果/)
-  assert.match(parseContext({ refs: { draw: { kind: 'thoth', spreadKey: 'single', question: 'x', cards: [99] } } }).error, /牌/)
+  // 格式錯的那一項丟掉，其他的照留
+  for (const [refs, name] of [
+    [{ guide: { chapter: 'nope' } }, 'guide'],
+    [{ guide: { chapter: 'zodiac', section: 'A B' } }, 'guide'],
+    [{ record: { kind: 'tarot', id: '123' } }, 'record'],
+    [{ stock: { code: '23;30' } }, 'stock'],
+    [{ draw: { kind: 'tarot' } }, 'draw'],
+    [{ draw: { kind: 'thoth', spreadKey: 'single', question: 'x', cards: [99] } }, 'draw'],
+  ]) {
+    const parsed = parseContext({ page: 'home', refs: { ...refs, stock: name === 'stock' ? refs.stock : { code: '2330' } } })
+    assert.equal(parsed.error, undefined, name)
+    assert.deepEqual(parsed.dropped, [name])
+    assert.equal(parsed.value.refs[name], undefined)
+    if (name !== 'stock') assert.deepEqual(parsed.value.refs.stock, { code: '2330' })
+  }
+  assert.deepEqual(parseContext({ refs: 'x' }).dropped, ['refs'])
   const ok = parseContext({ page: 'thoth', label: '托特・剛抽的牌', refs: { draw: { kind: 'thoth', spreadKey: 'single', question: '工作', cards: [3], at: '2026-12-09T10:00:00+08:00' } } })
   assert.equal(ok.error, undefined)
   assert.equal(ok.value.refs.draw.kind, 'thoth')
@@ -933,9 +944,12 @@ test('API：驗證——空白、超過 1000 字、錯的 context 回 400；AI �
   const ctx = await createApp({ aiAvailable: false })
   try {
     const { id } = await newConversation(ctx)
-    for (const body of [{}, { content: '   ' }, { content: 'x'.repeat(1001) }, { content: 1 }, { content: 'hi', search: 'yes' }, { content: 'hi', context: { refs: { record: { kind: 'x', id: 1 } } } }, { regenerateOf: 'bad' }]) {
+    for (const body of [{}, { content: '   ' }, { content: 'x'.repeat(1001) }, { content: 1 }, { content: 'hi', search: 'yes' }, { content: 'hi', skipFixed: 'yes' }, { content: 'hi', context: { label: 'x'.repeat(61) } }, { content: 'hi', context: 'x' }, { regenerateOf: 'bad' }]) {
       assert.equal((await ctx.call('POST', `/conversations/${id}/messages`, { body })).status, 400, JSON.stringify(body))
     }
+    // 介面 D：refs 格式錯（紀錄 id 不是 24 位 hex）當成沒附，照樣送得出去（這裡 AI 沒設定，所以走到 503）
+    const loose = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: 'hi', context: { page: 'history', refs: { record: { kind: 'x', id: 1 } } } } })
+    assert.equal(loose.status, 503)
     const res = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '你好' } })
     assert.equal(res.status, 503)
     assert.equal(res.data.code, 'AI_UNAVAILABLE')
@@ -1090,6 +1104,99 @@ test('工具執行器：原型鏈上的名稱（constructor、toString）當成�
   const tools = createToolRunner({ deps: { knowledge }, userId: 'u', user: null })
   assert.match(await tools.execute('constructor', '{}'), /沒有「constructor」這個工具/)
   assert.match(await tools.execute('toString', '{}'), /沒有「toString」這個工具/)
+})
+
+test('API：skipFixed（介面 A）——名詞也問 AI；不讀、不寫共用快取', async () => {
+  const ctx = await createApp({ rounds: [{ text: ['公開的回答'] }, { text: ['AI 的說明'] }, { text: ['再問一次的回答'] }] })
+  try {
+    let conversation = await newConversation(ctx)
+    // 名詞：一般是固定答案，skipFixed 時問 AI
+    let res = await ctx.call('POST', `/conversations/${conversation.id}/messages`, { body: { content: '逆行是什麼意思', skipFixed: true } })
+    assert.equal(res.data.at(-1).message.source, 'ai')
+    assert.equal(ctx.stream.calls.length, 1)
+    assert.equal(ctx.AnswerCache.rows.length, 0, 'skipFixed 的回答不寫進共用快取')
+    // 公開問題先存進快取
+    conversation = await newConversation(ctx)
+    await ctx.call('POST', `/conversations/${conversation.id}/messages`, { body: { content: '怎麼換牌陣' } })
+    assert.equal(ctx.AnswerCache.rows.length, 1)
+    // 別人在新聊天室問同樣的問題、按「問 AI」：不拿快取
+    conversation = await newConversation(ctx, 'other')
+    res = await ctx.call('POST', `/conversations/${conversation.id}/messages`, { user: 'other', body: { content: '怎麼換牌陣', skipFixed: true } })
+    assert.equal(res.data.at(-1).message.source, 'ai')
+    assert.equal(res.data.at(-1).message.content, '再問一次的回答')
+    assert.equal(ctx.stream.calls.length, 3)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API：使用者訊息存下畫面脈絡的定位（介面 B）；重新產生沒帶 context 時用它重新查，舊訊息沒有就當沒附', async () => {
+  const reading = { question: '工作', spread: { name: '單張' }, cards: [{ card: { nameZh: '戀人' } }], narrationText: '## 結論\n會順利' }
+  const recordId = '64b0000000000000000000aa'
+  const ctx = await createApp({ rounds: [{ text: ['第一次'] }, { text: ['第二次'] }, { text: ['第三次'] }, { text: ['第四次'] }], records: { thoth: async () => reading } })
+  try {
+    const { id } = await newConversation(ctx)
+    const draw = { kind: 'lenormand', spreadKey: 'theme-3', question: '感情', cards: [1, 2, 3] }
+    const first = await ctx.call('POST', `/conversations/${id}/messages`, {
+      body: { content: '這筆在講什麼', context: { page: 'thoth-records', label: '托特紀錄', refs: { record: { kind: 'thoth', id: recordId }, draw } } },
+    })
+    const stored = ctx.Message.rows.find((row) => row.role === 'user')
+    assert.deepEqual(stored.contextRefs, { record: { kind: 'thoth', id: recordId }, draw })
+    assert.equal(stored.contextPage, 'thoth-records')
+    assert.equal(stored.contextLabel, '托特紀錄')
+    // 不回傳給前端
+    assert.equal(first.data[0].userMessage.contextRefs, undefined)
+    // 重新產生、沒帶 context：照存下的定位再查一次（只用自己的 userId）
+    const reply = first.data.at(-1).message
+    const again = await ctx.call('POST', `/conversations/${id}/messages`, { body: { regenerateOf: reply.id } })
+    assert.equal(again.data.at(-1).type, 'done')
+    assert.deepEqual(ctx.recordCalls.map((call) => [call.userId, call.id]), [[USERS.member.userId, recordId], [USERS.member.userId, recordId]])
+    const system = ctx.stream.calls[1].messages[0].content.at(-1).text
+    assert.match(system, /頁面：托特紀錄/)
+    assert.match(system, /正在看的托特紀錄/)
+    assert.match(system, /剛抽的雷諾曼結果/)
+    // 舊訊息沒有 contextRefs：當成沒附
+    stored.contextRefs = undefined
+    stored.contextPage = undefined
+    const last = again.data.at(-1).message
+    await ctx.call('POST', `/conversations/${id}/messages`, { body: { regenerateOf: last.id } })
+    assert.match(ctx.stream.calls[2].messages[0].content.at(-1).text, /這一則沒有附畫面脈絡/)
+    assert.equal(ctx.recordCalls.length, 2)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API：產生途中聊天室被刪掉（介面 C）→ 回答不寫入、不留沒有聊天室的訊息', async () => {
+  const ctx = await createApp({ rounds: [{ text: ['一', '二', '三'], wait: 80 }] })
+  try {
+    const { id } = await newConversation(ctx)
+    const sending = ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '問題' } })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.equal((await ctx.call('DELETE', `/conversations/${id}`)).status, 200)
+    const res = await sending
+    assert.equal(res.data.at(-1).type, 'done')
+    assert.equal(res.data.at(-1).message, null)
+    assert.equal(res.data.at(-1).conversation, undefined)
+    assert.equal(ctx.Message.rows.length, 0, '不留訊息')
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API：固定答案寫入時聊天室剛好被刪掉（介面 C）→ 404、不留訊息', async () => {
+  const ctx = await createApp()
+  try {
+    const { id } = await newConversation(ctx)
+    const original = ctx.Conversation.findOneAndUpdate
+    ctx.Conversation.findOneAndUpdate = async () => null
+    const res = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '逆行是什麼意思' } })
+    ctx.Conversation.findOneAndUpdate = original
+    assert.equal(res.status, 404)
+    assert.equal(ctx.Message.rows.length, 0)
+  } finally {
+    await ctx.close()
+  }
 })
 
 test('API：重新產生只能是最後一則；搜尋次數用完 429 SEARCH_LIMIT', async () => {

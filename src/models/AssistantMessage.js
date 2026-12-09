@@ -12,6 +12,10 @@ const assistantMessageSchema = new mongoose.Schema(
     content: { type: String, default: '', maxlength: 8000 },
     // 送出時畫面脈絡的標籤（例如「托特學習手冊・第 7 章 案例 8」），歷史頁顯示「在哪一頁問的」
     contextLabel: { type: String, default: '', maxlength: 60 },
+    // 送出時畫面脈絡的定位（介面 B，2026-12-09）：只存 id、代號、牌號（context.storedRefs），不存前端的文字。
+    // 重新產生、上網查時 body 沒帶 context 就用它重新查（一樣只查本人的）；舊訊息沒有這個欄位＝沒附。不回傳給前端
+    contextRefs: { type: mongoose.Schema.Types.Mixed, default: null },
+    contextPage: { type: String, default: null, maxlength: 40 },
     citations: { type: [{ _id: false, title: { type: String, maxlength: 200 }, url: { type: String, maxlength: 500 } }], default: [] },
     searchedAt: { type: Date, default: null },
     // 這則回答用了哪些工具（只記名稱）

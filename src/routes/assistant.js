@@ -28,7 +28,7 @@ const { startNdjson } = require('../lib/ndjsonStream')
 const { LIMITS } = require('../services/assistant/config')
 const { createAssistantQuota } = require('../services/assistant/quota')
 const { createKnowledge, normalizeQuestion } = require('../services/assistant/knowledge')
-const { parseContext, resolveContext, cacheScopeOf, isRecordId } = require('../services/assistant/context')
+const { parseContext, resolveContext, cacheScopeOf, isRecordId, storedRefs, contextFromStored } = require('../services/assistant/context')
 const { createToolRunner, PUBLIC_TOOLS } = require('../services/assistant/tools')
 const { runAssistantTurn, summarize } = require('../services/assistant/chat')
 const { buildSystemMessage, buildSummaryMessages } = require('../services/assistant/prompt')
@@ -145,7 +145,8 @@ function createAssistantRouter({
   }
 
   // 寫入新訊息後更新聊天室（則數、累計 token、最後活動時間、預設標題）。
-  // 條件用路由的 userId：查聊天室時有 select 欄位，conversation.user 不在裡面（審查發現：用它會一筆都對不到）
+  // 條件用路由的 userId：查聊天室時有 select 欄位，conversation.user 不在裡面（審查發現：用它會一筆都對不到）。
+  // 聊天室已經刪掉（產生途中刪聊天室、刪帳號、超過 200 個被清掉）時回 null（介面 C），呼叫端要把剛寫的訊息刪掉
   async function touchConversation(conversation, userId, { added, tokens, title }) {
     const set = { lastMessageAt: now() }
     if (!conversation.title && title) set.title = title.replace(/\s+/g, ' ').trim().slice(0, 20)
@@ -154,7 +155,12 @@ function createAssistantRouter({
       { $inc: { messageCount: added, tokenEstimate: Math.max(0, Math.round(tokens || 0)) }, $set: set },
       { returnDocument: 'after' },
     )
-    return updated || conversation
+    return updated || null
+  }
+
+  // 聊天室不在了：這次寫進去的訊息一起刪掉，不留沒有聊天室的訊息（S4）
+  async function dropOrphans(conversationId, userId) {
+    await Message.deleteMany({ conversation: conversationId, user: userId })
   }
 
   // D6：每人最多 200 個，超過刪最舊的未釘選聊天室（連同訊息）
@@ -321,18 +327,25 @@ function createAssistantRouter({
       regenerateOf = body.regenerateOf
     }
     if (body.search !== undefined && typeof body.search !== 'boolean') return { error: 'search 要是 true 或 false。' }
+    // 介面 A：「還想問 → 問 AI」略過名詞的固定答案與共用快取，直接問 AI
+    if (body.skipFixed !== undefined && typeof body.skipFixed !== 'boolean') return { error: 'skipFixed 要是 true 或 false。' }
     if (!content && !regenerateOf) return { error: '請輸入問題。' }
     const context = parseContext(body.context)
     if (context.error) return { error: context.error }
-    return { content, regenerateOf, search: body.search === true, context: context.value }
+    if (context.dropped?.length) console.warn('小助手：畫面脈絡有格式不對的項目，當成沒附：', context.dropped.join('、'))
+    return { content, regenerateOf, search: body.search === true, skipFixed: body.skipFixed === true, context: context.value }
   }
 
   // 固定答案、共用快取命中：一樣走串流（start → 一個 delta → done），不扣次數
-  async function sendInstant(res, { req, conversation, question, answer, source, contextLabel, tools = [] }) {
+  async function sendInstant(res, { req, conversation, question, answer, source, context, tools = [] }) {
     const userId = req.auth.userId
-    const userMessage = await Message.create({ conversation: conversation._id, user: userId, role: 'user', content: question, contextLabel })
+    const userMessage = await Message.create(userMessageFields({ conversation, userId, question, context }))
     const reply = await Message.create({ conversation: conversation._id, user: userId, role: 'assistant', content: answer, source, tools, status: 'complete' })
     const updated = await touchConversation(conversation, userId, { added: 2, tokens: 0, title: question })
+    if (!updated) {
+      await dropOrphans(conversation._id, userId)
+      return res.status(404).json({ message: NOT_FOUND })
+    }
     startNdjson(res)
     const write = (event) => res.write(`${JSON.stringify(event)}\n`)
     write({ type: 'start', userMessage: messageJSON(userMessage), assistantMessageId: String(reply._id), conversation: conversationJSON(updated) })
@@ -340,6 +353,19 @@ function createAssistantRouter({
     // 標頭已經送出：查用量失敗就不附，不能再交給全域錯誤處理（它會再設狀態碼）
     write({ type: 'done', message: messageJSON(reply), usage: await quota.usageFor(req.auth).catch(() => null), conversation: conversationJSON(updated) })
     res.end()
+  }
+
+  // 使用者那則訊息：問題、畫面標籤，以及畫面脈絡的定位（介面 B）
+  function userMessageFields({ conversation, userId, question, context }) {
+    return {
+      conversation: conversation._id,
+      user: userId,
+      role: 'user',
+      content: question,
+      contextLabel: context?.label || '',
+      contextRefs: storedRefs(context),
+      contextPage: context?.page || null,
+    }
   }
 
   // 重新產生：只能是最後一則 AI 回答，用它前面那個問題重答。回傳 { previous, userMessage } 或 { status, body }
@@ -371,10 +397,9 @@ function createAssistantRouter({
       let question = parsed.content
 
       // 固定答案（D11）：問題剛好是名詞小辭典的名詞（快速提問 2026-12-09 拿掉）
-      const contextLabel = parsed.context?.label || ''
-      if (!parsed.regenerateOf && !parsed.search) {
+      if (!parsed.regenerateOf && !parsed.search && !parsed.skipFixed) {
         const fixed = knowledge.matchFixed(question)
-        if (fixed) return sendInstant(res, { req, conversation, question, answer: fixed.answer, source: 'site', contextLabel })
+        if (fixed) return sendInstant(res, { req, conversation, question, answer: fixed.answer, source: 'site', context: parsed.context })
       }
 
       // 共用快取（2-10 第 6 項）：公開內容、聊天室的第一個問題、沒有上網查、沒講到「現在」。
@@ -383,6 +408,7 @@ function createAssistantRouter({
       let cacheable =
         Boolean(AnswerCache) &&
         !parsed.search &&
+        !parsed.skipFixed &&
         !parsed.regenerateOf &&
         scope !== null &&
         !conversation.messageCount &&
@@ -396,7 +422,7 @@ function createAssistantRouter({
         const hit = await Promise.resolve(AnswerCache.findOne({ key, expireAt: { $gt: now() } })).catch(() => null)
         if (hit?.answer) {
           void Promise.resolve(AnswerCache.updateOne({ _id: hit._id }, { $inc: { hits: 1 } })).catch(() => {})
-          return sendInstant(res, { req, conversation, question, answer: hit.answer, source: 'cache', contextLabel, tools: [...(hit.tools || [])] })
+          return sendInstant(res, { req, conversation, question, answer: hit.answer, source: 'cache', context: parsed.context, tools: [...(hit.tools || [])] })
         }
       }
 
@@ -417,16 +443,19 @@ function createAssistantRouter({
         if (conversationState(current).full && !parsed.regenerateOf) return res.status(409).json({ code: 'CONVERSATION_FULL', message: FULL_MESSAGE })
         let previous = null
         let userMessage = null
+        let context = parsed.context
         if (parsed.regenerateOf) {
           const target = await findRegenerateTarget(current._id, userId, parsed.regenerateOf)
           if (target.status) return res.status(target.status).json(target.body)
           ;({ previous, userMessage } = target)
           question = userMessage.content
+          // 介面 B：重新產生、上網查沒帶 context 時，用那則問題存下的定位重新查（舊訊息沒有＝沒附）
+          if (!context) context = contextFromStored(userMessage.contextRefs, userMessage.contextPage)
         }
         // 畫面脈絡：依 id 自己查（只查本人的）。放在次數與預算檢查之後：用完的人不再觸發股票下載或重建紀錄
-        const resolved = await resolveContext(parsed.context, { userId, user: req.user, deps, question })
+        const resolved = await resolveContext(context, { userId, user: req.user, deps, question })
         if (controller.signal.aborted) return endAborted(res)
-        await answerWithAi({ req, res, controller, conversation: current, question, previous, userMessage, contextLabel, resolved, search: parsed.search, cacheKey: key })
+        await answerWithAi({ req, res, controller, conversation: current, question, previous, userMessage, context, resolved, search: parsed.search, cacheKey: key })
       } finally {
         quota.release(userId)
       }
@@ -435,9 +464,9 @@ function createAssistantRouter({
     }
   })
 
-  async function answerWithAi({ req, res, controller, conversation, question, previous, userMessage: existingUser, contextLabel, resolved, search, cacheKey: key }) {
+  async function answerWithAi({ req, res, controller, conversation, question, previous, userMessage: existingUser, context, resolved, search, cacheKey: key }) {
     const userId = req.auth.userId
-    const userMessage = existingUser || (await Message.create({ conversation: conversation._id, user: userId, role: 'user', content: question, contextLabel }))
+    const userMessage = existingUser || (await Message.create(userMessageFields({ conversation, userId, question, context })))
     const assistantId = new mongoose.Types.ObjectId()
     const searchedAt = search ? now() : null
 
@@ -481,6 +510,10 @@ function createAssistantRouter({
         if (previous) await Message.deleteOne({ _id: previous._id, conversation: conversation._id, user: userId })
         const added = (existingUser ? 0 : 1) + 1 - (previous ? 1 : 0)
         const updated = await touchConversation(conversation, userId, { added, tokens: promptTokens, title: question })
+        if (!updated) {
+          await dropOrphans(conversation._id, userId)
+          return { gone: true }
+        }
         return { reply, conversation: updated }
       } catch (error) {
         console.error('小助手存回答失敗：', error.message)
@@ -574,12 +607,14 @@ function createAssistantRouter({
         if (turn.citations.length) writeEvent({ type: 'citations', items: turn.citations, searchedAt })
         const saved = await saveReply({ status: 'complete', content: text })
         // 只用公開工具、沒有建議上網查的回答才放進共用快取
-        if (saved && key && !history.length && !turn.suggestSearch && !turn.truncated && turn.toolsUsed.every((name) => PUBLIC_TOOLS.has(name))) {
+        if (saved?.reply && key && !history.length && !turn.suggestSearch && !turn.truncated && turn.toolsUsed.every((name) => PUBLIC_TOOLS.has(name))) {
           const expireAt = new Date(now().getTime() + LIMITS.cacheDays * 86_400_000)
           void Promise.resolve(
             AnswerCache.updateOne({ key }, { $setOnInsert: { key, answer: saved.reply.content, tools: turn.toolsUsed, expireAt } }, { upsert: true }),
           ).catch((error) => console.error('小助手快取寫入失敗：', error.message))
         }
+        // 聊天室在產生途中被刪掉：不附訊息與聊天室（前端照樣收尾）
+        if (saved?.gone) return { message: null, usage: await quota.usageFor(req.auth).catch(() => null) }
         return {
           message: saved ? messageJSON(saved.reply) : null,
           usage: await quota.usageFor(req.auth).catch(() => null),

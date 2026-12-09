@@ -34,6 +34,8 @@ const PAGE_LABELS = Object.freeze({
 
 const RECORD_KINDS = ['tarot', 'lenormand', 'thoth']
 const DRAW_KINDS = ['thoth', 'lenormand']
+// 剛抽的結果存進訊息時留下的原始欄位（同 /readings/manual 的 body）
+const DRAW_FIELDS = ['kind', 'spreadKey', 'question', 'domain', 'significator', 'birthDecan', 'birthDecanAlt', 'cards', 'at']
 const RECORD_LABELS = { tarot: '塔羅紀錄', lenormand: '雷諾曼紀錄', thoth: '托特紀錄' }
 const isRecordId = (id) => typeof id === 'string' && /^[a-f0-9]{24}$/i.test(id)
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -50,8 +52,10 @@ const clip = (text, max) => {
 const oneLine = (text, max = 200) => clip(String(text || '').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim(), max)
 
 /**
- * 驗證 body.context。回傳 { value }（null＝沒附）或 { error }
+ * 驗證 body.context。回傳 { value, dropped }（value 為 null＝沒附）或 { error }
  * value：{ page, label, refs: { guide?, record?, stock?, draw? } }
+ * 2026-12-09 協調（介面 D）：refs 裡格式錯的那一項（例如紀錄 id 不是 24 位 hex、牌號不對）當成沒附，
+ * 不回 400，讓訊息照樣送得出去；dropped 列出丟掉的項目（只給 log 與測試）。context 不是物件、標籤太長這類真的錯誤照舊回錯誤。
  */
 function parseContext(raw) {
   if (raw === undefined || raw === null) return { value: null }
@@ -63,29 +67,50 @@ function parseContext(raw) {
     label = raw.label.replace(/[\u0000-\u001f\u007f]/g, '').trim()
   }
   const refs = {}
+  const dropped = []
   const input = raw.refs === undefined || raw.refs === null ? {} : raw.refs
-  if (!isPlainObject(input)) return { error: 'context.refs 格式不正確。' }
+  if (!isPlainObject(input)) return { value: { page, label, refs }, dropped: ['refs'] }
+  const present = (value) => value !== undefined && value !== null
 
-  if (input.guide !== undefined && input.guide !== null) {
-    const { chapter, section } = input.guide
-    if (!isPlainObject(input.guide) || !CHAPTERS.thoth.includes(chapter)) return { error: '學習手冊的章節不正確。' }
-    if (section !== undefined && section !== null && (typeof section !== 'string' || !/^[a-z0-9-]{1,60}$/.test(section))) return { error: '學習手冊的段落格式不正確。' }
-    refs.guide = { chapter, section: section || null }
+  if (present(input.guide)) {
+    const { chapter, section } = isPlainObject(input.guide) ? input.guide : {}
+    const sectionOk = !present(section) || (typeof section === 'string' && /^[a-z0-9-]{1,60}$/.test(section))
+    if (CHAPTERS.thoth.includes(chapter) && sectionOk) refs.guide = { chapter, section: section || null }
+    else dropped.push('guide')
   }
-  if (input.record !== undefined && input.record !== null) {
-    if (!isPlainObject(input.record) || !RECORD_KINDS.includes(input.record.kind) || !isRecordId(input.record.id)) return { error: '紀錄的格式不正確。' }
-    refs.record = { kind: input.record.kind, id: input.record.id }
+  if (present(input.record)) {
+    if (isPlainObject(input.record) && RECORD_KINDS.includes(input.record.kind) && isRecordId(input.record.id)) refs.record = { kind: input.record.kind, id: input.record.id }
+    else dropped.push('record')
   }
-  if (input.stock !== undefined && input.stock !== null) {
-    if (!isPlainObject(input.stock) || typeof input.stock.code !== 'string' || !/^\d{4,6}[A-Z]?$/.test(input.stock.code)) return { error: '股票代號格式不正確。' }
-    refs.stock = { code: input.stock.code }
+  if (present(input.stock)) {
+    if (isPlainObject(input.stock) && typeof input.stock.code === 'string' && /^\d{4,6}[A-Z]?$/.test(input.stock.code)) refs.stock = { code: input.stock.code }
+    else dropped.push('stock')
   }
-  if (input.draw !== undefined && input.draw !== null) {
+  if (present(input.draw)) {
     const draw = parseDraw(input.draw)
-    if (draw.error) return draw
-    refs.draw = draw.value
+    if (draw.error) dropped.push('draw')
+    else refs.draw = draw.value
   }
-  return { value: { page, label, refs } }
+  return { value: { page, label, refs }, dropped }
+}
+
+// 存進使用者訊息的 contextRefs（介面 B）：重新產生、上網查時用它重新 resolveContext。
+// 只存定位（id、代號、牌號），不存標籤以外的前端文字；剛抽的結果存原本的欄位，讀回來時照樣再驗證一次
+function storedRefs(context) {
+  const refs = context?.refs || {}
+  const stored = {}
+  if (refs.guide) stored.guide = { ...refs.guide }
+  if (refs.record) stored.record = { ...refs.record }
+  if (refs.stock) stored.stock = { ...refs.stock }
+  if (refs.draw?.raw) stored.draw = { ...refs.draw.raw }
+  return Object.keys(stored).length ? stored : null
+}
+
+// 讀回存下的 contextRefs（舊訊息沒有這個欄位＝沒附）。頁面另外存在 contextPage
+function contextFromStored(stored, page = null) {
+  if (!isPlainObject(stored) && !page) return null
+  const parsed = parseContext({ page: page || undefined, refs: isPlainObject(stored) ? stored : {} })
+  return parsed.value || null
 }
 
 // 還沒保存的托特或雷諾曼結果：和該牌組 /readings/manual 同樣的欄位，依牌號重算（不收前端的分析）
@@ -104,7 +129,9 @@ function parseDraw(raw) {
       at = date
     }
   }
-  return { value: { kind: raw.kind, common, cardIds: checked.cardIds, at } }
+  const keep = {}
+  for (const field of DRAW_FIELDS) if (raw[field] !== undefined && raw[field] !== null) keep[field] = raw[field]
+  return { value: { kind: raw.kind, common, cardIds: checked.cardIds, at, raw: keep } }
 }
 
 // ---- 把一次占卜結果寫成精簡的文字（不放牌義全文：需要時 AI 用 lookupCard 查）----
@@ -342,6 +369,8 @@ module.exports = {
   PAGE_LABELS,
   RECORD_KINDS,
   parseContext,
+  storedRefs,
+  contextFromStored,
   resolveContext,
   cacheScopeOf,
   describeReading,
