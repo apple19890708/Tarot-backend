@@ -1,0 +1,54 @@
+// v32 AI 小助手的設定與上限（詳見 doc/v32-ai-assistant-plan.md 2-5、2-6、2-10、第四節）。
+// 調整上限改這裡；費用相關的兩個預算用環境變數調整（不用改程式）。
+
+// 模型（D3，2026-12-09 使用者：「那預設幫我改成 DeepSeek V4.1 Flash 1017」）：每百萬 token 約 0.02／0.20 美元。
+// 備援：DeepSeek 所有服務商都不能用時才改用 Haiku 5.5（OpenRouter 的 models 清單依序嘗試）。摘要（D4）也用同一組
+const ASSISTANT_MODEL = process.env.OPENROUTER_ASSISTANT_MODEL || 'deepseek/deepseek-v4.1-flash-1017'
+const ASSISTANT_FALLBACK_MODEL = process.env.OPENROUTER_ASSISTANT_FALLBACK_MODEL || 'anthropic/claude-haiku-5.5'
+// OpenRouter 的服務商設定（provider routing）：只用不保存、不拿去訓練的服務商，同一個模型有多家時挑最便宜的
+const ASSISTANT_PROVIDER = Object.freeze({ data_collection: 'deny', sort: 'price' })
+
+const LIMITS = Object.freeze({
+  // 每日次數（D2）：固定答案與共用快取命中的不算
+  dailyMessages: 30,
+  dailySearches: 5,
+  // 單則問題的字數（2-5）
+  contentMax: 1000,
+  // 存下來的回答最多幾字（max_tokens 1500 大約到不了，只是保險）
+  answerMax: 8000,
+  // 每次送給 AI 的內容（2-5）：最近的原文約 8k token，加上系統提示、摘要、畫面脈絡約 12k
+  recentTokens: 8000,
+  contextChars: 2500,
+  summaryChars: 1200,
+  // 聊天室上限（2-5）：60 則或累計約 300k token 就不能再送；50 則或 250k 先提示
+  conversationMessages: 60,
+  conversationTokens: 300_000,
+  nearMessages: 50,
+  nearTokens: 250_000,
+  // 保存（D6）：每人最多 200 個聊天室，超過刪最舊的未釘選聊天室；釘選最多 20 個
+  conversationsPerUser: 200,
+  pinnedPerUser: 20,
+  titleMax: 40,
+  // 工具（2-3）：每則回答最多呼叫 4 次，每個結果截到 2,000 字
+  toolCalls: 4,
+  toolResultChars: 2000,
+  // 回答長度與思考量（2-10 第 5 項）
+  maxTokens: 1500,
+  effort: 'low',
+  // 上網搜尋（2-4、D5）：一次搜尋、最多 3 筆結果
+  searchResults: 3,
+  // 公開內容的共用答案快取（2-10 第 6 項）
+  cacheDays: 7,
+  cacheQuestionMax: 80,
+})
+
+// 月預算（D10）：全站 US$5、每人 US$1；用 MarketAiUsage 的 cost 加總（當月、台灣時間）
+function readBudgets(env = process.env) {
+  const number = (raw, fallback) => {
+    const value = Number(raw)
+    return raw !== undefined && raw !== '' && Number.isFinite(value) && value >= 0 ? value : fallback
+  }
+  return { site: number(env.ASSISTANT_MONTHLY_BUDGET_USD, 5), user: number(env.ASSISTANT_USER_MONTHLY_BUDGET_USD, 1) }
+}
+
+module.exports = { ASSISTANT_MODEL, ASSISTANT_FALLBACK_MODEL, ASSISTANT_PROVIDER, LIMITS, readBudgets }

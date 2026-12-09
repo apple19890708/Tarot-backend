@@ -74,7 +74,9 @@ function createAiUsage({ Usage, now = () => Date.now() } = {}) {
   // 記錄失敗只寫 log，不中斷 AI
   function record(userId, kind) {
     if (!Usage) return null
-    const expireAt = new Date(now() + (Usage.KEEP_DAYS || 2) * 86400000)
+    // 保留天數依種類（小助手的月預算要留 40 天，見 MarketAiUsage.keepDaysFor）
+    const keepDays = typeof Usage.keepDaysFor === 'function' ? Usage.keepDaysFor(kind) : Usage.KEEP_DAYS
+    const expireAt = new Date(now() + (keepDays || 2) * 86400000)
     return Promise.resolve(Usage.create({ user: userId, kind, expireAt })).catch((error) => {
       console.error('AI 用量記錄失敗：', error.message)
       return null

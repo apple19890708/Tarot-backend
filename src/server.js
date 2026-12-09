@@ -26,6 +26,10 @@ const { createNotificationsRouter } = require('./routes/notifications')
 const { createLenormandRouter } = require('./routes/lenormand')
 const { createThothRouter } = require('./routes/thoth')
 const { createTarotRouter } = require('./routes/tarot')
+const { createAssistantRouter } = require('./routes/assistant')
+const { createRecordResolvers } = require('./services/assistant/records')
+const LenormandReading = require('./models/LenormandReading')
+const ThothReading = require('./models/ThothReading')
 const { createNotificationCenter } = require('./services/notificationCenter')
 const Notification = require('./models/Notification')
 const { loadCardsInOrder } = require('./services/cardLoader')
@@ -209,6 +213,25 @@ app.use('/api', createNotificationsRouter({ ensureDatabase, requireAuth, Notific
 app.use('/api/lenormand', createLenormandRouter({ requireLenormandAccess, requireAuth, ensureDatabase, aiQuota: tarotAiQuota }))
 // 托特塔羅（v30）：整個 router 只要登入（D2，開放給所有會員）；AI 解讀另外要 AI 權限
 app.use('/api/thoth', createThothRouter({ requireAuth, ensureDatabase, aiQuota: tarotAiQuota }))
+// AI 小助手（v32）：整個 router 要登入；送出問題與開聊天室另外要 AI 權限（D1）。畫面脈絡與 getMyRecord 只查本人的紀錄
+app.use(
+  '/api/assistant',
+  createAssistantRouter({
+    requireAuth,
+    ensureDatabase,
+    records: createRecordResolvers({ Reading, LenormandReading, ThothReading, loadCardsInOrder, buildReadingWithDictionary }),
+    // 偉特塔羅的牌義在資料庫（78 張）：依中文名、slug 或英文名找一張。
+    // 不分大小寫用 collation（strength 2），不組正規表示式，AI 給的名稱不會變成查詢語法
+    findTarotCard: (name) => {
+      const text = String(name).slice(0, 60)
+      return Card.findOne({ $or: [{ nameZh: text }, { slug: text }, { nameEn: text }] })
+        .collation({ locale: 'en', strength: 2 })
+        .select('nameZh nameEn keywords summary sections')
+        .lean()
+    },
+    market: defaultMarketService,
+  }),
+)
 
 app.get('/api/health', async (_req, res) => {
   const cardCount = isDatabaseReady() ? await Card.countDocuments() : 0

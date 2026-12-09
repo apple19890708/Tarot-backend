@@ -710,7 +710,13 @@ const IDLE_TIMEOUT_MS = 90_000
 class AiStalledError extends Error {}
 
 // model：要用的模型（預設塔羅的 MODEL；個股與財經新聞分析傳 MARKET_MODEL）
-async function streamChat({ messages, signal, onStart, onDelta, model = MODEL, effort, includeUsage = false, idleTimeoutMs = IDLE_TIMEOUT_MS }) {
+// v32 小助手另外用到的選項（塔羅、個股等既有呼叫都不帶，行為不變）：
+// - maxTokens：回答上限（預設 32000）；fallback：備援模型（預設 FALLBACK_MODEL，傳 null 不備援）
+// - tools／toolChoice：工具呼叫（function calling 與 openrouter:web_search）；maxToolCalls：OpenRouter 的 max_tool_calls
+// - allowTruncated：有文字時 finish_reason length 不丟錯，回傳 finishReason: 'length'（小助手的回答上限只有 1500）
+// - provider：OpenRouter 的服務商設定（模型比較腳本用 { data_collection: 'deny' }，v32 2-11）
+// - 回傳多了 toolCalls（AI 要求呼叫的工具，[{ id, name, arguments }]）、finishReason、annotations（上網搜尋的引用）
+async function streamChat({ messages, signal, onStart, onDelta, model = MODEL, effort, includeUsage = false, idleTimeoutMs = IDLE_TIMEOUT_MS, maxTokens, fallback, tools, toolChoice, maxToolCalls, provider, allowTruncated = false }) {
   const idle = new AbortController()
   let idleTimer = null
   const touch = () => {
@@ -719,7 +725,7 @@ async function streamChat({ messages, signal, onStart, onDelta, model = MODEL, e
   }
   touch()
   try {
-    return await streamChatInner({ messages, model, effort, includeUsage, signal: AbortSignal.any([signal, idle.signal]), onStart, onDelta, touch })
+    return await streamChatInner({ messages, model, effort, includeUsage, maxTokens, fallback, tools, toolChoice, maxToolCalls, provider, allowTruncated, signal: AbortSignal.any([signal, idle.signal]), onStart, onDelta, touch })
   } catch (error) {
     // 卡住而中止的，丟出看得懂的錯誤（不要被當成使用者停止）
     if (idle.signal.aborted && !signal.aborted) throw idle.signal.reason
@@ -734,12 +740,17 @@ async function streamChat({ messages, signal, onStart, onDelta, model = MODEL, e
 // - 系統提示加上快取標記（2026-11-14）：系統提示每次都一樣、約四五千 token，5 分鐘內再呼叫時這段只算一成價錢；
 //   沒命中時寫入要多付 0.25 倍。只有 Anthropic 這類支援的模型會用到，其他模型忽略這個標記
 // effort：推理強度（省略時用 OPENROUTER_REASONING_EFFORT）
-function buildRequestBody({ messages, model = MODEL, effort, includeUsage = false }) {
+function buildRequestBody({ messages, model = MODEL, effort, includeUsage = false, maxTokens = 32000, fallback = FALLBACK_MODEL, tools, toolChoice, maxToolCalls, provider }) {
   return {
     model,
-    models: FALLBACK_MODEL && FALLBACK_MODEL !== model ? [model, FALLBACK_MODEL] : undefined,
+    models: fallback && fallback !== model ? [model, fallback] : undefined,
     // 推理的 token 也算在 max_tokens 裡，留不夠會在解讀還沒寫完時就被截斷
-    max_tokens: 32000,
+    max_tokens: maxTokens,
+    // 工具（v32 小助手）：OpenRouter 要求每一輪都帶同一份 tools
+    tools: tools && tools.length ? tools : undefined,
+    tool_choice: tools && tools.length && toolChoice ? toolChoice : undefined,
+    max_tool_calls: Number.isInteger(maxToolCalls) ? maxToolCalls : undefined,
+    provider: provider || undefined,
     // exclude：推理過程不要回傳。前端是直接把串流接成 Markdown 顯示的，混進來會變亂碼般的內容
     reasoning: { effort: REASONING_EFFORTS.includes(effort) ? effort : readReasoningEffort(), exclude: true },
     stream: true,
@@ -753,7 +764,7 @@ function buildRequestBody({ messages, model = MODEL, effort, includeUsage = fals
   }
 }
 
-async function streamChatInner({ messages, model: requestedModel = MODEL, effort, includeUsage, signal, onStart, onDelta, touch }) {
+async function streamChatInner({ messages, model: requestedModel = MODEL, effort, includeUsage, maxTokens, fallback, tools, toolChoice, maxToolCalls, provider, allowTruncated, signal, onStart, onDelta, touch }) {
   const response = await fetch(OPENROUTER_URL, {
     method: 'POST',
     headers: {
@@ -761,7 +772,7 @@ async function streamChatInner({ messages, model: requestedModel = MODEL, effort
       'Content-Type': 'application/json',
       'X-Title': 'Tarot Divination',
     },
-    body: JSON.stringify(buildRequestBody({ messages, model: requestedModel, effort, includeUsage })),
+    body: JSON.stringify(buildRequestBody({ messages, model: requestedModel, effort, includeUsage, maxTokens, fallback, tools, toolChoice, maxToolCalls, provider })),
     signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
   })
 
@@ -777,6 +788,9 @@ async function streamChatInner({ messages, model: requestedModel = MODEL, effort
   let finishReason = null
   let hasText = false
   let usage = null
+  // 工具呼叫是分段送來的：同一個 index 的 id、name 先到，arguments 一段一段接
+  const toolCalls = []
+  const annotations = []
 
   const parse = createSseParser((event) => {
     if (event.error) {
@@ -790,6 +804,16 @@ async function streamChatInner({ messages, model: requestedModel = MODEL, effort
       hasText = true
       onDelta(delta)
     }
+    for (const call of choice?.delta?.tool_calls || []) {
+      const index = Number.isInteger(call.index) ? call.index : toolCalls.length
+      const entry = (toolCalls[index] ||= { id: '', name: '', arguments: '' })
+      if (call.id) entry.id = call.id
+      // 名稱只取第一次：有些服務商每個片段都重送完整名稱，用 += 會接成 siteHelpsiteHelp
+      if (call.function?.name && !entry.name) entry.name = call.function.name
+      if (call.function?.arguments) entry.arguments += call.function.arguments
+    }
+    // 上網搜尋的引用：串流時可能在 delta 或最後的 message 上
+    for (const note of [...(choice?.delta?.annotations || []), ...(choice?.message?.annotations || [])]) annotations.push(note)
     finishReason = choice?.finish_reason || finishReason
   })
 
@@ -803,14 +827,18 @@ async function streamChatInner({ messages, model: requestedModel = MODEL, effort
   if (finishReason === 'content_filter') {
     throw new NarrationRefusedError('AI 拒絕產生此次解讀')
   }
-  if (finishReason === 'length') {
-    throw new Error('OpenRouter 回覆超過 max_tokens 被截斷')
+  // allowTruncated（小助手）：已經有文字時，超過 max_tokens 當成完成（回答被截斷），由呼叫端決定怎麼處理
+  if (finishReason === 'length' && !(allowTruncated && hasText)) {
+    const error = new Error('OpenRouter 回覆超過 max_tokens 被截斷')
+    error.usage = usage
+    throw error
   }
-  if (!hasText) {
+  const calls = toolCalls.filter((call) => call && call.name)
+  if (!hasText && calls.length === 0) {
     throw new Error(`OpenRouter 回傳空白內容（finish_reason: ${finishReason}）`)
   }
 
-  return { model, usage }
+  return { model, usage, toolCalls: calls, finishReason, annotations }
 }
 
 module.exports = {
