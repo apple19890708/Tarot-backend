@@ -1,43 +1,58 @@
-// v32 小助手：依題型挑模型（2026-12-10 協調，使用者要回答更精確、更有條理）。
-// 需要整理、比較、歸納的題目改用較強的模型（ASSISTANT_STRONG_MODEL，預設 Haiku 5.5）；其他維持 DeepSeek（便宜）。
-// 規則只看這一則問題的文字和畫面脈絡，不呼叫 AI；同一則重新產生、自動上網查都用同一個結果。
+// v32 AI 小助手的模型分流（2026-12-10）：預設全部用 DeepSeek，只有兩種題目改用較強的模型（Haiku）。
+// 規則只看這一則問題的文字、聊天室有沒有前面的對話、畫面有沒有附上本人的紀錄，不呼叫 AI；
+// 同一則重新產生、自動上網查都用同一個結果。
 //
-// 整理型：
-//   1. 明講要整理或比較：整理、歸納、總結、摘要、懶人包、比一比、相比、對比、差別、差異、有什麼不同。
-//      不用單獨的「比較」：中文常當副詞（「哪個牌陣比較準」「比較好」），會把簡單的問題送去貴的模型。
-//      不用「分析」：「AI 深度分析在哪裡」是功能問答。
-//   2. 問一批新聞：有「新聞、消息、頭條、時事」，又問「重點、大新聞、大事、哪些、有什麼、焦點」（「今天有什麼大新聞」）。
-//      「新聞頁在哪裡」「這則新聞是什麼意思」不算。
-//   3. 在財經新聞頁（畫面脈絡附了新聞，而且這個帳號看得到）問「哪些、重點、大事、焦點、有什麼新聞」：
-//      「跟 AI 有關的有哪些」沒寫「新聞」兩個字也算。單獨的「有什麼」不算（「這個按鈕有什麼用」）。
-//      沒有股市權限的帳號看不到新聞，不套用（2026-12-10 審查：不然送 refs.news 就能換到較貴的模型）。
-//   「摘要」後面接「在哪、怎麼、是什麼」的是功能問答（「摘要在哪裡看」），不算。
+// 依據：2026-12-10 用同一份資料比 20 題（doc/v32-ai-assistant-plan.md 2-12）。新聞整理、功能問答、名詞、邊界題
+// DeepSeek 和 Haiku 一樣好，費用約 1/8；DeepSeek 出錯的只有下面兩類，所以只有這兩類改用 Haiku。
+// （之前的「整理、比較、新聞重點用 Haiku」拿掉：那幾類 DeepSeek 夠用。）
+//
+// 1. 追問：聊天室裡已經有前面的對話，而且問題指著前面的回答。
+//    算：「後面幾條跟股市無關吧」「第二條為什麼重要」「你剛剛說的受阻是什麼」「上面那幾則」「那則呢」
+//    不算：第一則就寫「前面的牌陣」（沒有前面的對話）；「上一次托特占卜」（是紀錄，見第 2 類）。
+//    已知會多算：追問裡的「後面怎麼發展」「前面的位置」也會改用 Haiku（寧可多花一點，見測試的反例清單）
+// 2. 解讀本人的占卜紀錄：
+//    a. 畫面附了一筆本人的紀錄（後端查得到的才算；別人的或查不到的不算），而且不是功能問題；
+//    b. 問題講到自己的占卜或紀錄（「我上一次的托特占卜」「我那次抽到的聖杯三」），而且是在問意思、重點或結果（「看起來會在一起嗎」）。
+//    不算：「我的托特紀錄要去哪裡看」「怎麼刪掉我的紀錄」（功能問題）；「我想學托特」（沒有問意思）；
+//          剛抽、還沒保存的結果（draw）照舊用 DeepSeek：那裡多半是問標示的意思，名詞題 DeepSeek 夠用
 const { ASSISTANT_MODEL, ASSISTANT_FALLBACK_MODEL, ASSISTANT_STRONG_MODEL } = require('./config')
 
-const SYNTHESIS = /整理|歸納|總結|摘要(?!在|怎|是)|懶人包|比一比|比較一下|做比較|相比|對比|差別|差異|有什麼不同|有何不同|不同在哪/
-const NEWS_WORDS = /新聞|消息|頭條|時事/
-const NEWS_ASKS = /重點|大新聞|大事|重大|哪些|有什麼|焦點/
-const PAGE_ASKS = /哪些|重點|大事|焦點|有什麼(?:新聞|消息|大|重要|值得)/
+// 指著前面回答的說法
+const REFERS_BACK =
+  /剛剛|剛才|上面|前面|後面|上一則|上一個回答|你(?:說|講|提到|列|寫|剛)|那幾[條則個項點]|這幾[條則項點]|那[條則]|第[一二三四五六七八九十\d]+[條則項點]|最後(?:那|一|幾)[條則項點個]?/
+// 自己的占卜或紀錄
+const OWN_READING = /我(?:的|上一?次|最近一次|之前|那次|剛剛|剛才)?[^，。？?！!\s]{0,6}(?:占卜|紀錄|抽到|抽的|牌陣|組牌|塔羅|托特|雷諾曼)/
+// 問意思、重點、為什麼，或問結果（「看起來我們會在一起嗎」：最容易被下結論的一種，2026-12-10 補）
+const ASKS_MEANING = /重點|意思|代表|怎麼看|怎麼解|為什麼|說了什麼|講什麼|在講|解釋|說明|是好是壞|好不好|哪幾張|抽到什麼|會不會|有沒有機會|看起來|結果|準不準|會(?:在一起|成功|順利|復合|好轉|變好)/
+// 功能問題（在哪、怎麼存、刪除…）
+const FUNCTION_ASK = /在哪|去哪|哪裡看|怎麼存|保存|存起來|刪除|刪掉|怎麼刪|找不到|匯出|下載/
 
-/** 這一則是不是整理型的題目。newsVisible：這個帳號看得到財經新聞（有股市權限） */
-function isSynthesisQuestion(question, context = null, newsVisible = true) {
+/** 追問：聊天室有前面的對話（hasHistory），問題又指著前面的回答 */
+function isFollowUpQuestion(question, hasHistory) {
+  return Boolean(hasHistory) && REFERS_BACK.test(String(question || ''))
+}
+
+/** 解讀本人的占卜紀錄：畫面附了查得到的本人紀錄（hasOwnRecord），或問題問自己占卜的意思；功能問題不算 */
+function isOwnRecordQuestion(question, hasOwnRecord) {
   const text = String(question || '')
-  if (SYNTHESIS.test(text)) return true
-  if (NEWS_WORDS.test(text) && NEWS_ASKS.test(text)) return true
-  return Boolean(newsVisible && context?.refs?.news) && PAGE_ASKS.test(text)
+  if (FUNCTION_ASK.test(text)) return false
+  if (hasOwnRecord) return true
+  return OWN_READING.test(text) && ASKS_MEANING.test(text)
 }
 
 /**
- * 回傳 { tier, model, fallback }：
+ * 回傳 { tier, model, fallback, reason }：
  *   strong：較強的模型，出錯時改用 DeepSeek；standard：DeepSeek，出錯時改用備援（Haiku）。
- * 兩個模型設成同一個時（環境變數）就是不分流
+ *   reason：'followUp' | 'ownRecord' | null（測試用）
+ * 兩個模型設成同一個時（環境變數，或評測腳本強制同一個模型）就是不分流
  */
-function pickAssistantModel({ question, context = null, newsVisible = true, models = {} } = {}) {
+function pickAssistantModel({ question, hasHistory = false, hasOwnRecord = false, models = {} } = {}) {
   const standard = models.standard || ASSISTANT_MODEL
   const strong = models.strong || ASSISTANT_STRONG_MODEL
   const fallback = models.fallback || ASSISTANT_FALLBACK_MODEL
-  if (strong !== standard && isSynthesisQuestion(question, context, newsVisible)) return { tier: 'strong', model: strong, fallback: standard }
-  return { tier: 'standard', model: standard, fallback }
+  const reason = isFollowUpQuestion(question, hasHistory) ? 'followUp' : isOwnRecordQuestion(question, hasOwnRecord) ? 'ownRecord' : null
+  if (strong !== standard && reason) return { tier: 'strong', model: strong, fallback: standard, reason }
+  return { tier: 'standard', model: standard, fallback, reason: null }
 }
 
-module.exports = { isSynthesisQuestion, pickAssistantModel }
+module.exports = { isFollowUpQuestion, isOwnRecordQuestion, pickAssistantModel }

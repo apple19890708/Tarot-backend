@@ -41,170 +41,9 @@ const SITE_HELP = `# 網站功能說明
 `
 const knowledge = createKnowledge({ siteHelpText: SITE_HELP, glossary: GLOSSARY_FIXTURE })
 
-// ---- 假資料庫：只實作路由用到的查詢 ----
+// ---- 假資料庫與假 AI 串流（和評測腳本共用）----
 
-const isId = (value) => value instanceof mongoose.Types.ObjectId
-const norm = (value) => (value instanceof Date ? value.getTime() : isId(value) ? String(value) : value)
-const eq = (a, b) => (a === undefined || a === null ? b === undefined || b === null : String(norm(a)) === String(norm(b)) && typeof norm(a) === typeof norm(b)) || (isId(a) || isId(b) ? String(a) === String(b) : false)
-const OPS = {
-  $ne: (v, arg) => !eq(v, arg),
-  $in: (v, arg) => arg.some((item) => eq(v, item)),
-  $lt: (v, arg) => v !== undefined && v !== null && norm(v) < norm(arg),
-  $lte: (v, arg) => v !== undefined && v !== null && norm(v) <= norm(arg),
-  $gt: (v, arg) => v !== undefined && v !== null && norm(v) > norm(arg),
-  $gte: (v, arg) => v !== undefined && v !== null && norm(v) >= norm(arg),
-}
-function matches(doc, filter) {
-  return Object.entries(filter).every(([key, cond]) => {
-    if (key === '$or') return cond.some((item) => matches(doc, item))
-    const value = doc[key]
-    if (cond && typeof cond === 'object' && !(cond instanceof Date) && !isId(cond) && !(cond instanceof RegExp) && Object.keys(cond).some((k) => k.startsWith('$'))) {
-      return Object.entries(cond).every(([op, arg]) => OPS[op](value, arg))
-    }
-    return eq(value, cond)
-  })
-}
-const copy = (doc) => (doc ? { ...doc, citations: doc.citations ? doc.citations.map((c) => ({ ...c })) : doc.citations } : doc)
-
-function createFakeModel({ clock }) {
-  const rows = []
-  const query = (run) => {
-    const state = { sort: null, limit: null, select: null }
-    const chain = {
-      select: (spec) => ((state.select = spec), chain),
-      lean: () => chain,
-      sort: (spec) => ((state.sort = spec), chain),
-      limit: (n) => ((state.limit = n), chain),
-      then: (resolve, reject) => Promise.resolve().then(() => run(state)).then(resolve, reject),
-    }
-    return chain
-  }
-  const sorted = (list, spec) => {
-    if (!spec) return list
-    return [...list].sort((a, b) => {
-      for (const [key, dir] of Object.entries(spec)) {
-        const x = norm(a[key])
-        const y = norm(b[key])
-        if (x < y) return -dir
-        if (x > y) return dir
-      }
-      return 0
-    })
-  }
-  // 和 Mongoose 一樣：select('a b') 只留 _id 與列出的欄位（不處理 -x、+x）
-  const project = (doc, spec) => {
-    if (!doc || typeof spec !== 'string' || /(^|\s)[-+]/.test(spec)) return doc
-    const out = { _id: doc._id }
-    for (const field of spec.split(/\s+/).filter(Boolean)) if (field in doc) out[field] = doc[field]
-    return out
-  }
-  function applyUpdate(doc, update) {
-    for (const [key, value] of Object.entries(update.$set || {})) doc[key] = value
-    for (const [key, value] of Object.entries(update.$inc || {})) doc[key] = (doc[key] || 0) + value
-    doc.updatedAt = new Date(clock())
-  }
-  return {
-    rows,
-    async create(data) {
-      const at = new Date(clock())
-      const doc = { _id: data._id || new mongoose.Types.ObjectId(), createdAt: at, updatedAt: at, ...data }
-      if (!doc._id) doc._id = new mongoose.Types.ObjectId()
-      rows.push(doc)
-      return copy(doc)
-    },
-    findOne(filter) {
-      return query((state) => project(copy(sorted(rows.filter((row) => matches(row, filter)), state.sort)[0] || null), state.select))
-    },
-    find(filter) {
-      return query((state) => {
-        const list = sorted(rows.filter((row) => matches(row, filter)), state.sort)
-        return (state.limit ? list.slice(0, state.limit) : list).map((row) => project(copy(row), state.select))
-      })
-    },
-    async countDocuments(filter) {
-      return rows.filter((row) => matches(row, filter)).length
-    },
-    async deleteOne(filter) {
-      const index = rows.findIndex((row) => matches(row, filter))
-      if (index < 0) return { deletedCount: 0 }
-      rows.splice(index, 1)
-      return { deletedCount: 1 }
-    },
-    async deleteMany(filter) {
-      const before = rows.length
-      for (let i = rows.length - 1; i >= 0; i--) if (matches(rows[i], filter)) rows.splice(i, 1)
-      return { deletedCount: before - rows.length }
-    },
-    async updateOne(filter, update, options = {}) {
-      const doc = rows.find((row) => matches(row, filter))
-      if (doc) {
-        applyUpdate(doc, update)
-        return { matchedCount: 1 }
-      }
-      if (options.upsert) {
-        await this.create({ ...update.$setOnInsert, ...update.$set })
-        return { matchedCount: 0, upsertedCount: 1 }
-      }
-      return { matchedCount: 0 }
-    },
-    findOneAndUpdate(filter, update, options = {}) {
-      return query(() => {
-        const doc = rows.find((row) => matches(row, filter))
-        if (!doc) {
-          if (!options.upsert) return null
-          // 和 Mongoose 一樣：條件裡的相等欄位加上 $set 變成新的一筆
-          const base = Object.fromEntries(Object.entries(filter).filter(([key, value]) => !key.startsWith('$') && (typeof value !== 'object' || value === null || isId(value))))
-          const at = new Date(clock())
-          const created = { _id: new mongoose.Types.ObjectId(), createdAt: at, updatedAt: at, ...base, ...update.$setOnInsert, ...update.$set }
-          rows.push(created)
-          return copy(created)
-        }
-        applyUpdate(doc, update)
-        return copy(doc)
-      })
-    },
-    // 月預算的加總：$match＋$group 加總 cost。user 一定要是 ObjectId（aggregate 不會自動轉型）
-    async aggregate(pipeline) {
-      const match = pipeline[0].$match
-      if (match.user !== undefined) assert.ok(isId(match.user), 'aggregate 的 user 要轉成 ObjectId')
-      const cost = rows.filter((row) => matches(row, match)).reduce((sum, row) => sum + (row.cost || 0), 0)
-      return [{ _id: null, cost }]
-    },
-  }
-}
-
-function createClock(start = Date.parse('2026-12-09T06:00:00Z')) {
-  let t = start
-  const clock = () => (t += 1)
-  clock.set = (ms) => (t = ms)
-  return clock
-}
-
-// ---- 假 AI 串流：每次呼叫照順序吐一段劇本 ----
-
-function scriptedStream(rounds) {
-  const calls = []
-  const stream = async (options) => {
-    if (stream.override) return stream.override(options)
-    calls.push(options)
-    const round = rounds[calls.length - 1] || rounds[rounds.length - 1]
-    if (round.error) throw Object.assign(new Error(round.error), round.errorUsage ? { usage: round.errorUsage } : {})
-    // delay：出第一個字之前先等（模擬推理中、還沒有文字）；等的期間被中斷就丟錯
-    if (round.delay) {
-      await new Promise((resolve) => setTimeout(resolve, round.delay))
-      if (options.signal?.aborted) throw new Error('aborted')
-    }
-    for (const piece of round.text || []) {
-      if (options.signal?.aborted) throw new Error('aborted')
-      options.onDelta(piece)
-      if (round.wait) await new Promise((resolve) => setTimeout(resolve, round.wait))
-    }
-    if (round.failAfterText) throw new Error(round.failAfterText)
-    return { model: 'fake/haiku', usage: round.usage || { prompt_tokens: 100, completion_tokens: 20, cost: 0.001 }, toolCalls: round.toolCalls || [], annotations: round.annotations || [], finishReason: round.finishReason || 'stop' }
-  }
-  stream.calls = calls
-  return stream
-}
+const { createFakeModel, createClock, scriptedStream, isId } = require('../scripts/lib/memoryModels')
 
 // ---- 測試用 app ----
 
@@ -310,8 +149,27 @@ test('系統提示：鎖住不解牌、不給買賣建議、資料裡的指令�
   assert.ok(!SYSTEM_PROMPT.includes(SEARCH_MARKER))
 })
 
+test('系統提示：追問要對照自己前一則寫的、不附和；紀錄只轉述當時的解讀、不自己下占卜結論、分清楚出處（2026-12-10 20 題比較）', () => {
+  for (const phrase of ['追問你前面的回答時', '先回頭看你前一則實際寫了什麼', '只談你自己寫過的內容', '不要附和', '不要先道歉或說「你說得對」', '只轉述這筆當時的 AI 解讀怎麼說', '不自己下結論', '不替使用者下占卜結論', '分清楚出處', '不可以說成畫面上寫的或解讀寫的']) {
+    assert.ok(SYSTEM_PROMPT.includes(phrase), `系統提示少了「${phrase}」`)
+  }
+  // 範例二講他問的事時是轉述原文，不是小助手自己下結論
+  const example = SYSTEM_PROMPT.slice(SYSTEM_PROMPT.indexOf('範例二　問'))
+  assert.match(example, /對你問的換工作\*\*：原文的意思是/)
+})
+
+test('系統提示：不出現 AI 會照抄的說明字樣（「中文意思」「標題被截斷」）；英文標題用範例示範格式', () => {
+  // 2026-12-10 20 題比較：Haiku 把提示詞的「用括號附一句中文意思」照抄成「（英文標題中文意思：…）」，
+  // 把畫面省略的「…」寫成「標題被截斷」。改成用範例示範，提示詞裡不再有這些字眼
+  assert.doesNotMatch(SYSTEM_PROMPT, /中文意思|截斷/)
+  const example = SYSTEM_PROMPT.slice(SYSTEM_PROMPT.indexOf('範例一　問'), SYSTEM_PROMPT.indexOf('範例二　問'))
+  const english = example.split('\n').filter((line) => /^- 【示意】[A-Za-z]/.test(line))
+  assert.equal(english.length, 1)
+  assert.match(english[0], /…（[^（）a-zA-Z]+）：.+/)
+})
+
 test('系統提示：依題型的回答骨架與範例都在固定前綴裡；範例的新聞一看就是示意，沒有真的日期', () => {
-  for (const phrase of ['依題型的回答骨架', '英文標題照抄開頭後，用括號附一句中文意思', '新聞重點', '一句話總結', '依主題分組', '為什麼重要', '影響哪些族群', '資料時間：', '功能問答', '紀錄或案例解讀', '名詞與標示', '好答案的範例', '不可以引用範例的內容']) {
+  for (const phrase of ['依題型的回答骨架', '每一則都要有為什麼重要，只有翻譯不算', '英文標題的寫法看範例一的第三則', '新聞重點', '一句話總結', '依主題分組', '為什麼重要', '影響哪些族群', '資料時間：', '功能問答', '紀錄或案例解讀', '名詞與標示', '好答案的範例', '不可以引用範例的內容']) {
     assert.ok(SYSTEM_PROMPT.includes(phrase), `系統提示少了「${phrase}」`)
   }
   // 範例放在系統提示（固定、每次一樣）裡，不是每次不同的最後一段：DeepSeek 的前綴快取才吃得到
@@ -319,7 +177,7 @@ test('系統提示：依題型的回答骨架與範例都在固定前綴裡；�
   assert.ok(system.content[0].text.includes('範例一'))
   assert.ok(!system.content.at(-1).text.includes('範例一'))
   // 範例一的每一則新聞都標【示意】，資料時間是空白的佔位，不會被當成今天的新聞
-  const example = SYSTEM_PROMPT.slice(SYSTEM_PROMPT.indexOf('範例一'), SYSTEM_PROMPT.indexOf('範例二'))
+  const example = SYSTEM_PROMPT.slice(SYSTEM_PROMPT.indexOf('範例一　問'), SYSTEM_PROMPT.indexOf('範例二　問'))
   const newsLines = example.split('\n').filter((line) => line.startsWith('- '))
   assert.ok(newsLines.length >= 2)
   for (const line of newsLines) assert.match(line, /^- 【示意】/)
@@ -1423,7 +1281,8 @@ async function stopMidway(ctx, content, waitMs = 100, afterMs = 150) {
   const sending = fetch(`${ctx.base}/conversations/${id}/messages`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-user': 'member' },
-    body: JSON.stringify({ content }),
+    // content 可以是字串，或 { content, context }
+    body: JSON.stringify(typeof content === 'string' ? { content } : content),
     signal: controller.signal,
   }).then((response) => response.text()).catch(() => null)
   await new Promise((resolve) => setTimeout(resolve, waitMs))
@@ -1433,10 +1292,13 @@ async function stopMidway(ctx, content, waitMs = 100, afterMs = 150) {
   return ctx.Usage.rows.filter((row) => row.kind === 'assistant')
 }
 
-test('API：整理型（Haiku）第一輪還沒跑完就停止 → 照 Haiku 單價估一個保守的費用記進月預算，不是 0（2026-12-10 審查）', async () => {
-  const ctx = await createApp({ rounds: [{ text: ['第一段', '第二段', '第三段', '第四段'], wait: 60 }] })
+test('API：用 Haiku 的追問第一輪還沒跑完就停止 → 照 Haiku 單價估一個保守的費用記進月預算，不是 0（2026-12-10 審查）', async () => {
+  const OWN = '64b0000000000000000000aa'
+  const reading = { question: '工作', spread: { name: '單張' }, cards: [{ card: { nameZh: '戀人' } }], narrationText: '' }
+  const ctx = await createApp({ records: { thoth: async (_userId, id) => (id === OWN ? reading : null) }, rounds: [{ text: ['第一段', '第二段', '第三段', '第四段'], wait: 60 }] })
   try {
-    const usage = await stopMidway(ctx, '幫我整理今天的重點')
+    // 解讀本人的紀錄：用較強的模型（routing.js）
+    const usage = await stopMidway(ctx, { content: '這筆的重點是什麼', context: { page: 'thoth-records', refs: { record: { kind: 'thoth', id: OWN } } } })
     assert.equal(usage.length, 1)
     assert.equal(ctx.stream.calls[0].model, ASSISTANT_STRONG_MODEL)
     // 輸出至少算推理預算（上限的一半）：Haiku 2000 × 0.5／百萬 = 0.001
@@ -1612,7 +1474,8 @@ test('API：共用快取——公開內容的第一個問題存 7 天，別人�
     await ctx.call('POST', `/conversations/${a.id}/messages`, { body: { content: '元素尊貴和受阻差在哪？', context } })
     assert.equal(ctx.AnswerCache.rows.length, 1)
     assert.equal(ctx.AnswerCache.rows[0].question, undefined, '不存問題原文')
-    assert.ok(ctx.AnswerCache.rows[0].expireAt.getTime() - Date.now() > 6 * 86_400_000)
+    // 和 app 的假時鐘比（原本和真的 Date.now() 比：假時鐘停在 12/09，真實日期往後走就不到 6 天，2026-12-10 發現）
+    assert.ok(ctx.AnswerCache.rows[0].expireAt.getTime() - ctx.Message.rows.at(-1).createdAt.getTime() > 6 * 86_400_000)
     const b = await newConversation(ctx, 'other')
     const res = await ctx.call('POST', `/conversations/${b.id}/messages`, { user: 'other', body: { content: '元素尊貴和受阻差在哪', context } })
     assert.equal(res.data.at(-1).message.source, 'cache')
@@ -1958,10 +1821,90 @@ function fakeNewsSource(items = NEWS_FIXTURE) {
   return { calls, list: async (options) => (calls.push(options), items.map((item) => ({ ...item }))) }
 }
 
+// ---- 2026-12-10：回答寫完後的整理（answerFormat.js）----
+
+const { capListItems, stripLeakedLabels, countItems } = require('../src/services/assistant/answerFormat')
+
+test('新聞列表最多 8 則：第 9 則起拿掉（連同縮排的延續行），空掉的粗體小標也拿掉；8 則以內原樣不變', () => {
+  const items = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => `- 新聞${from + i}：為什麼重要`)
+  const answer = ['今天的主軸是 AI 與利率。', '', '**AI**', ...items(1, 5), '', '**利率**', ...items(6, 8), '', '**其他**', ...items(9, 9), '  補充說明（第 9 則的延續）', '', '資料時間：12/10（四）14:49'].join('\n')
+  const capped = capListItems(answer)
+  assert.equal(countItems(capped), 8)
+  assert.doesNotMatch(capped, /新聞9|補充說明|\*\*其他\*\*/)
+  assert.match(capped, /\*\*利率\*\*/)
+  assert.match(capped, /資料時間：12\/10（四）14:49$/)
+  const eight = ['一句話。', '**AI**', ...items(1, 8), '資料時間：12/10'].join('\n')
+  assert.equal(capListItems(eight), eight)
+  // 有序列表也算；「1.89 億」「3.5%」開頭的不算
+  assert.equal(countItems(['1. 甲', '2. 乙', '3、丙', '1.89 億美元的薪酬', '3.5% 的利率'].join('\n')), 3)
+  // 第 9 則底下沒縮排的說明一起拿掉；沒有空行時「資料時間」照樣留著
+  const tail = ['一句話。', '**AI**', ...items(1, 9), '第 9 則沒縮排的說明', '資料時間：12/10'].join('\n')
+  assert.doesNotMatch(capListItems(tail), /新聞9|沒縮排/)
+  assert.match(capListItems(tail), /資料時間：12\/10$/)
+})
+
+test('照抄的說明字樣：拿掉括號裡的「英文標題中文意思：」「標題被截斷」（2026-12-10 Haiku 的真實回答）；一般文字不動', () => {
+  assert.equal(
+    stripLeakedLabels('- Hedge funds are on a losing streak amid AI volatility（避險基金在 AI 劇烈波動中連續虧損，英文標題中文意思：避險基金因 AI 相關股票震盪而連續虧損）：11月已連跌三個月。'),
+    '- Hedge funds are on a losing streak amid AI volatility（避險基金在 AI 劇烈波動中連續虧損，避險基金因 AI 相關股票震盪而連續虧損）：11月已連跌三個月。',
+  )
+  assert.equal(stripLeakedLabels('- Nvidia’s Jensen Huang forfeited up to $189 million when he resigned, will take $…（黃仁勳離職時放棄最多1.89億美元，標題被截斷）：與高層薪酬有關。'), '- Nvidia’s Jensen Huang forfeited up to $189 million when he resigned, will take $…（黃仁勳離職時放棄最多1.89億美元）：與高層薪酬有關。')
+  assert.equal(stripLeakedLabels('- TSMC sales jump（英文標題中文意思：台積電營收大增）：需求仍強。'), '- TSMC sales jump（台積電營收大增）：需求仍強。')
+  // 一般文字（回答功能問題時講到標題太長會被截斷）不動
+  const normal = '新聞標題太長時，畫面會把標題截斷，點進去可以看完整標題。'
+  assert.equal(stripLeakedLabels(normal), normal)
+})
+
+test('API：引用財經新聞頁的新聞列了 9 則 → 存檔與 done 只留 8 則、連結 8 個，空掉的小標拿掉；照抄的說明字樣拿掉', async () => {
+  const titles = ['台積電十一月營收月減仍寫歷史次高 第四季財測達陣近七成', '博通財報優於預期並給出強勁展望 人工智慧晶片銷售大增', '阿波羅經濟學家警告資料中心建設風險 恐成美國經濟威脅', '美元明年走勢先強後弱 美銀估聯準會上半年連續升息', '日銀十二月升息幾無懸念 明年估再升兩次利率上看二趴', '群創十一月營收一百七十五億元 年增逾百分之二', '健喬新藥取得許可證 營運展望樂觀股價走高', '台灣虎航前十一月營收年增兩成 新航線帶動旅客', '印度股市十一月狂飆一成三引發獲利了結賣壓']
+  const items = titles.map((title, index) => newsItem(100 + index, title, { minutesAgo: 10 + index }))
+  const line = (index) => `- ${titles[index]}：為什麼重要。`
+  const answer = ['今天的主軸是 AI 與利率。', '', '**半導體**', line(0), line(1), '', '**利率**', line(3), line(4), line(2), '', '**個股**', line(5), line(6), line(7), '', '**國際**', line(8), '', 'Gamma 那則（中文意思：丙公司調高財測）也值得看。', '', '資料時間：12/10（四）08:46'].join('\n')
+  const news = createNewsLookup({ financeNews: fakeNewsSource(items) })
+  const ctx = await createApp({ news, stockAccess: true, rounds: [{ text: [answer] }] })
+  try {
+    const { id } = await newConversation(ctx)
+    const res = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '今天有什麼大新聞嗎', context: { page: 'market', refs: { news: { region: 'all', theme: null } } } } })
+    const done = res.data.at(-1)
+    assert.equal(countItems(done.message.content), 8)
+    assert.doesNotMatch(done.message.content, /印度股市|\*\*國際\*\*|中文意思/)
+    assert.match(done.message.content, /（丙公司調高財測）/)
+    assert.match(done.message.content, /資料時間：12\/10（四）08:46$/)
+    assert.equal(done.message.citations.length, 8)
+    assert.ok(!done.message.citations.some((item) => item.title.startsWith('印度股市')))
+    assert.equal(ctx.Message.rows.find((row) => row.role === 'assistant').content, done.message.content)
+  } finally {
+    await ctx.close()
+  }
+  // 順帶提到一則頁面新聞的回答（不是新聞列表）：10 個步驟都留著
+  const steps = ['- ' + titles[0] + '：先看這則。', ...Array.from({ length: 9 }, (_, i) => '- 步驟 ' + (i + 2))].join('\n')
+  const mention = await createApp({ news: createNewsLookup({ financeNews: fakeNewsSource(items) }), stockAccess: true, rounds: [{ text: [steps] }] })
+  try {
+    const { id } = await newConversation(mention)
+    const res = await mention.call('POST', `/conversations/${id}/messages`, { body: { content: '要怎麼開始看新聞', context: { page: 'market', refs: { news: { region: 'all', theme: null } } } } })
+    assert.equal(countItems(res.data.at(-1).message.content), 10)
+    assert.equal(res.data.at(-1).message.citations.length, 1)
+  } finally {
+    await mention.close()
+  }
+  // 沒有引用新聞頁的回答（一般問答）：列點超過 8 點也不動
+  const plain = Array.from({ length: 10 }, (_, i) => `- 第 ${i + 1} 點`).join('\n')
+  const other = await createApp({ rounds: [{ text: [plain] }] })
+  try {
+    const { id } = await newConversation(other)
+    const res = await other.call('POST', `/conversations/${id}/messages`, { body: { content: '托特有哪些牌' } })
+    assert.equal(countItems(res.data.at(-1).message.content), 10)
+  } finally {
+    await other.close()
+  }
+})
+
 test('財經新聞頁（newsLookup）：和分頁同一份資料，畫面脈絡有篩選、總數、各主題、最新幾則（時間附星期）、正在看的那則；觀測站轉貼不給', async () => {
   const source = fakeNewsSource()
   const lookup = createNewsLookup({ financeNews: source, listDays: 3, listLimit: 200, now: () => Date.parse('2026-12-10T01:00:00Z') })
   const text = await lookup.overview({ region: 'all', theme: null, openedId: NEWS_FIXTURE[1].id })
+  // 給 AI 看的說明不能是 AI 會照抄的字樣（2026-12-10 Haiku 照抄過「英文標題中文意思：」「標題被截斷」）
+  assert.doesNotMatch(text, /中文意思|截斷/)
   // 這台主機還沒抓過新聞（沒有 status）：不寫資料更新時間
   assert.doesNotMatch(text, /資料更新/)
   const synced = createNewsLookup({ financeNews: { ...fakeNewsSource(), status: () => ({ syncedAt: '2026-12-10T00:58:00Z' }) }, now: () => Date.parse('2026-12-10T01:00:00Z') })
@@ -2154,60 +2097,104 @@ test('API：AI 判斷畫面答不了 → 同一個請求自動上網查（扣上
   }
 })
 
-// ---- 2026-12-10：依題型挑模型 ----
+// ---- 2026-12-10：分流（20 題比較後調整：預設 DeepSeek，追問與本人紀錄才用 Haiku）----
 
-const { isSynthesisQuestion, pickAssistantModel } = require('../src/services/assistant/routing')
+const { isFollowUpQuestion, isOwnRecordQuestion, pickAssistantModel } = require('../src/services/assistant/routing')
 
-test('分流：整理、比較、新聞重點用較強的模型；簡單的功能問答、單一名詞維持 DeepSeek', () => {
-  const newsPage = { page: 'market', refs: { news: { region: 'all', theme: null, watchedOnly: false, openedId: null } } }
-  for (const question of ['今天有什麼大新聞嗎', '最近有什麼重要消息', '幫我整理這幾則', '偉特和托特的差別在哪', '這兩張牌有什麼不同', '總結一下前面說的', '給我懶人包']) {
-    assert.equal(isSynthesisQuestion(question), true, question)
+test('分流：指著前面回答的追問（要有前面的對話）才算；第一則、一般問題不算', () => {
+  for (const question of ['後面幾條跟股市無關吧？', '第二條為什麼重要？', '你剛剛說的受阻是什麼意思？', '你上面列的第一點可以再白話一點嗎', '那則呢？', '最後那條是真的嗎', '這幾則哪個最重要', '你說的現實那一格是哪張牌？']) {
+    assert.equal(isFollowUpQuestion(question, true), true, question)
+    // 沒有前面的對話（聊天室第一則）：不算
+    assert.equal(isFollowUpQuestion(question, false), false, question)
   }
-  // 在財經新聞頁沒寫「新聞」兩個字也算（2026-12-10 真實驗證的第 2 題）
-  assert.equal(isSynthesisQuestion('跟 AI 或半導體有關的有哪些', newsPage), true)
-  assert.equal(isSynthesisQuestion('跟 AI 或半導體有關的有哪些'), false)
-  // 反例：「比較」當副詞、「分析」是功能名稱、問一則新聞或新聞頁在哪
-  for (const question of ['哪個牌陣比較準', '這張牌比較好還是比較壞', 'AI 深度分析在哪裡', '財經新聞頁在哪裡', '這則新聞是什麼意思', '今天還剩幾次', '元素尊貴是什麼']) {
-    assert.equal(isSynthesisQuestion(question, newsPage), false, question)
+  // 反例：有前面的對話，但問的是新的事
+  for (const question of ['元素尊貴是什麼', '小助手一天可以問幾次', '今天有什麼大新聞嗎', '托特的藝術是什麼意思', '我上一次托特占卜抽到哪幾張']) {
+    assert.equal(isFollowUpQuestion(question, true), false, question)
   }
-  const models = { standard: 'cheap', strong: 'strong', fallback: 'backup' }
-  assert.deepEqual(pickAssistantModel({ question: '今天有什麼大新聞嗎', models }), { tier: 'strong', model: 'strong', fallback: 'cheap' })
-  assert.deepEqual(pickAssistantModel({ question: '今天還剩幾次', models }), { tier: 'standard', model: 'cheap', fallback: 'backup' })
-  // 兩個設成同一個模型：不分流
-  assert.equal(pickAssistantModel({ question: '今天有什麼大新聞嗎', models: { standard: 'same', strong: 'same', fallback: 'backup' } }).tier, 'standard')
-  // 2026-12-10 審查：單獨的「有什麼」、問摘要在哪是功能問答；看不到新聞的帳號送 refs.news 不會換到較強的模型
-  assert.equal(isSynthesisQuestion('這個按鈕有什麼用', newsPage), false)
-  assert.equal(isSynthesisQuestion('摘要在哪裡看'), false)
-  assert.equal(isSynthesisQuestion('幫我摘要這幾則'), true)
-  assert.equal(isSynthesisQuestion('有什麼值得注意的', newsPage), true)
-  assert.equal(isSynthesisQuestion('跟 AI 有關的有哪些', newsPage, false), false)
-  assert.equal(pickAssistantModel({ question: '跟 AI 有關的有哪些', context: newsPage, newsVisible: false, models }).tier, 'standard')
-  // 預設值
-  assert.equal(pickAssistantModel({ question: '幫我整理' }).model, ASSISTANT_STRONG_MODEL)
-  assert.equal(pickAssistantModel({ question: '你好' }).model, ASSISTANT_MODEL)
 })
 
-test('API：整理型的題目整則（含自動上網查的第二輪）都用較強的模型，出錯改用 DeepSeek；簡單題目用 DeepSeek', async () => {
-  const ctx = await createApp({ rounds: [{ text: ['〔上網查〕'] }, { text: ['整理好的回答'] }, { text: ['簡單的回答'] }] })
+test('分流：解讀本人的占卜紀錄才算；功能問題、沒問意思的不算；畫面附了本人的紀錄時一般問題也算', () => {
+  for (const question of ['幫我看我上一次的托特占卜，重點是什麼？', '我上一次托特那組牌裡，戀人旁邊的元素尊貴是什麼意思？', '我那次抽到的聖杯三在這裡代表什麼？', '為什麼畫面說我這組牌現實面比較卡？', '我上一次托特占卜抽到哪幾張牌？', '我上一次托特那組牌，看起來我們會在一起嗎？', '我那次占卜的結果是好是壞']) {
+    assert.equal(isOwnRecordQuestion(question, false), true, question)
+  }
+  // 反例：功能問題、沒有問意思、不是講自己的占卜
+  for (const question of ['我之前存的托特紀錄要去哪裡看？', '怎麼刪掉我的紀錄', '我想學托特', '托特的藝術是什麼意思', '元素尊貴是什麼', '我的占卜紀錄找不到了', '我的托特紀錄會保存多久嗎', '我想學托特，會很難嗎']) {
+    assert.equal(isOwnRecordQuestion(question, false), false, question)
+  }
+  // 畫面附了查得到的本人紀錄：問標示、問重點都算；功能問題還是不算
+  assert.equal(isOwnRecordQuestion('停滯是壞事嗎', true), true)
+  assert.equal(isOwnRecordQuestion('這筆要怎麼刪除', true), false)
+})
+
+test('分流：預設全部用 DeepSeek（新聞整理、比較、功能、名詞）；追問與本人紀錄用較強的模型，出錯改用 DeepSeek', () => {
+  const models = { standard: 'cheap', strong: 'strong', fallback: 'backup' }
+  // 原本的整理型（新聞重點、整理、比較）改回 DeepSeek：20 題比較時 DeepSeek 答得一樣好
+  for (const question of ['今天有什麼大新聞嗎', '幫我整理這幾則', '偉特和托特的差別在哪', '給我懶人包', '小助手一天可以問幾次']) {
+    assert.deepEqual(pickAssistantModel({ question, models }), { tier: 'standard', model: 'cheap', fallback: 'backup', reason: null }, question)
+  }
+  assert.deepEqual(pickAssistantModel({ question: '後面幾條跟股市無關吧', hasHistory: true, models }), { tier: 'strong', model: 'strong', fallback: 'cheap', reason: 'followUp' })
+  assert.deepEqual(pickAssistantModel({ question: '這筆的重點是什麼', hasOwnRecord: true, models }), { tier: 'strong', model: 'strong', fallback: 'cheap', reason: 'ownRecord' })
+  assert.equal(pickAssistantModel({ question: '後面幾條跟股市無關吧', hasHistory: false, models }).tier, 'standard')
+  // 兩個設成同一個模型：不分流
+  assert.equal(pickAssistantModel({ question: '後面幾條呢', hasHistory: true, models: { standard: 'same', strong: 'same', fallback: 'backup' } }).tier, 'standard')
+  // 預設值
+  assert.equal(pickAssistantModel({ question: '第二條呢', hasHistory: true }).model, ASSISTANT_STRONG_MODEL)
+  assert.equal(pickAssistantModel({ question: '幫我整理' }).model, ASSISTANT_MODEL)
+})
+
+test('API：第一則新聞整理用 DeepSeek；同一個聊天室追問前面的回答（含自動上網查的第二輪）用較強的模型；本人紀錄用較強的模型，查不到的紀錄不算', async () => {
+  const OWN = '64b0000000000000000000aa'
+  const reading = { question: '工作', spread: { name: '單張' }, cards: [{ card: { nameZh: '戀人' } }], narrationText: '' }
+  const ctx = await createApp({
+    records: { thoth: async (_userId, id) => (id === OWN ? reading : null) },
+    rounds: [{ text: ['第一則回答'] }, { text: ['〔上網查〕'] }, { text: ['查到了'] }, { text: ['紀錄的回答'] }, { text: ['一般回答'] }],
+  })
   try {
     const { id } = await newConversation(ctx)
-    await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '幫我整理美股最近的重點' } })
-    assert.equal(ctx.stream.calls.length, 2)
-    for (const call of ctx.stream.calls) {
+    await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '今天有什麼大新聞嗎' } })
+    assert.equal(ctx.stream.calls[0].model, ASSISTANT_MODEL)
+    assert.equal(ctx.stream.calls[0].fallback, ASSISTANT_FALLBACK_MODEL)
+    await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '你剛剛說的第二條是真的嗎？' } })
+    assert.equal(ctx.stream.calls.length, 3)
+    for (const call of ctx.stream.calls.slice(1)) {
       assert.equal(call.model, ASSISTANT_STRONG_MODEL)
       assert.equal(call.fallback, ASSISTANT_MODEL)
       assert.equal(call.effort, 'medium')
     }
     const { id: other } = await newConversation(ctx)
-    await ctx.call('POST', `/conversations/${other}/messages`, { body: { content: '小助手一天可以問幾次' } })
-    assert.equal(ctx.stream.calls[2].model, ASSISTANT_MODEL)
-    assert.equal(ctx.stream.calls[2].fallback, ASSISTANT_FALLBACK_MODEL)
-    // 沒有股市權限（createApp 預設）的帳號在新聞頁問「有哪些」：看不到新聞，不換模型
+    await ctx.call('POST', `/conversations/${other}/messages`, { body: { content: '這筆的重點是什麼', context: { page: 'thoth-records', refs: { record: { kind: 'thoth', id: OWN } } } } })
+    assert.equal(ctx.stream.calls[3].model, ASSISTANT_STRONG_MODEL)
+    // 送一個查不到的紀錄 id（別人的、或亂送的）：不換模型
     const { id: third } = await newConversation(ctx)
-    await ctx.call('POST', `/conversations/${third}/messages`, { body: { content: '跟 AI 有關的有哪些', context: { page: 'market', refs: { news: { region: 'all' } } } } })
-    assert.equal(ctx.stream.calls[3].model, ASSISTANT_MODEL)
+    await ctx.call('POST', `/conversations/${third}/messages`, { body: { content: '這筆的重點是什麼', context: { page: 'thoth-records', refs: { record: { kind: 'thoth', id: '64b0000000000000000000bb' } } } } })
+    assert.equal(ctx.stream.calls[4].model, ASSISTANT_MODEL)
   } finally {
     await ctx.close()
+  }
+})
+
+test('API：AI 混進的簡體字邊送邊換成繁體；夾在中文裡的英文虛詞、重複的括號在 done 與存檔裡修好；停止時存的也修（2026-12-10）', async () => {
+  const ctx = await createApp({ rounds: [{ text: ['資料中心投資过', '热（過熱）', '，走勢usually 被視為偏多。'] }] })
+  try {
+    const { id } = await newConversation(ctx)
+    const res = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '均線怎麼看' } })
+    const streamed = res.data.filter((event) => event.type === 'delta').map((event) => event.text).join('')
+    assert.doesNotMatch(streamed, /[过热]/)
+    const done = res.data.at(-1)
+    assert.equal(done.message.content, '資料中心投資過熱，走勢通常被視為偏多。')
+    assert.equal(ctx.Message.rows.find((row) => row.role === 'assistant').content, '資料中心投資過熱，走勢通常被視為偏多。')
+  } finally {
+    await ctx.close()
+  }
+  // 停止：存的是串流途中的文字，一樣修
+  const stopped = await createApp({ rounds: [{ text: ['投資过热', '還在寫', '還在寫', '還在寫'], wait: 60 }] })
+  try {
+    await stopMidway(stopped, '均線怎麼看')
+    const reply = stopped.Message.rows.find((row) => row.role === 'assistant')
+    assert.equal(reply.status, 'stopped')
+    assert.match(reply.content, /^投資過熱/)
+  } finally {
+    await stopped.close()
   }
 })
 
@@ -2405,7 +2392,8 @@ test('回饋：重送不重查畫面脈絡（快照留第一次的）、有保�
     assert.equal(res.data.feedback.comment, 'abc')
     assert.equal(reads, before + 1)
     const row = ctx.Feedback.rows[0]
-    assert.ok(row.expireAt.getTime() - Date.now() > 179 * 86_400_000)
+    // 和 app 的假時鐘比（同上，不用真的 Date.now()）
+    assert.ok(row.expireAt.getTime() - row.updatedAt.getTime() > 179 * 86_400_000)
     await put({ rating: 'up' })
     assert.equal(reads, before + 1, '重送不重查')
     assert.equal(ctx.Feedback.rows[0].snapshot.question, '這筆在講什麼')

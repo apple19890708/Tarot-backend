@@ -19,6 +19,7 @@ const {
   mergeFollowUpRecords,
 } = require('../services/readingHistory')
 const { loadFollowUps, buildFollowUpEntries } = require('../services/followUp')
+const { cleanAiText } = require('../lib/zhText')
 const {
   validateManualCards,
   validateQuestion,
@@ -447,7 +448,8 @@ function resolveNarration(raw, { allowMarket = false } = {}) {
   }
   const model = typeof raw.model === 'string' ? raw.model.slice(0, 100) : ''
 
-  return { narration: { text, model, market: allowMarket ? resolveMarket(raw.market) : null, createdAt: new Date() } }
+  // 先解讀、後保存：存的是前端手上的文字，一樣修掉簡體字與英文虛詞（和 aiStream 寫完時的整理相同，2026-12-10）
+  return { narration: { text: cleanAiText(text), model, market: allowMarket ? resolveMarket(raw.market) : null, createdAt: new Date() } }
 }
 
 // 回饋給前端的樣子（沒有回饋時為 null）

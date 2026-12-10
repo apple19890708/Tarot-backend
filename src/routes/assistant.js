@@ -38,6 +38,10 @@ const { questionCacheable, answerCacheable, contentVersion, cacheKey } = require
 const { SYSTEM_PROMPT, AUTO_SEARCH_INSTRUCTIONS, NO_SEARCH_INSTRUCTIONS } = require('../services/assistant/prompt')
 const { ASSISTANT_MODEL, ASSISTANT_STRONG_MODEL, priceOf } = require('../services/assistant/config')
 const { pickAssistantModel } = require('../services/assistant/routing')
+const { cleanAiText } = require('../lib/zhText')
+const { capListItems, stripLeakedLabels } = require('../services/assistant/answerFormat')
+// 回答對到頁面新聞至少幾則才算新聞列表（列表最多 8 則的整理只對新聞列表做）
+const NEWS_LIST_MIN = 5
 
 const AI_DENIED = 'AI 小助手需要管理者開通 AI 權限，請聯絡管理者。'
 const NOT_FOUND = '找不到這個聊天室，可能已經刪除，請重新整理。'
@@ -141,6 +145,8 @@ function createAssistantRouter({
   // 回饋（2026-12-10）
   Feedback = FeedbackModel,
   canUseStock = defaultCanUseStock,
+  // 分流的模型（routing.js 的 models）：評測腳本用來強制同一個模型；正式環境不傳，用 config 的設定
+  models = {},
   now = () => new Date(),
   sendLimiter = createUserLimiter({ limit: 10, message: '送出太頻繁了，請稍後再試。' }),
   createLimiter = createUserLimiter({ limit: 10, message: '開聊天室太頻繁了，請稍後再試。' }),
@@ -153,7 +159,7 @@ function createAssistantRouter({
   const deps = { knowledge, records, findTarotCard, market, news, canUseStock, now }
   // 共用快取的內容版本：提示詞、功能說明、名詞、手冊、模型任何一個改了，舊答案就不再命中（S1）
   // 上網查的說明會改變 AI 判斷「要不要查」，也算進去（2026-12-10）
-  const cacheVersion = contentVersion([SYSTEM_PROMPT, AUTO_SEARCH_INSTRUCTIONS, NO_SEARCH_INSTRUCTIONS, knowledge.version || '', ASSISTANT_MODEL, ASSISTANT_STRONG_MODEL])
+  const cacheVersion = contentVersion([SYSTEM_PROMPT, AUTO_SEARCH_INSTRUCTIONS, NO_SEARCH_INSTRUCTIONS, knowledge.version || '', models.standard || ASSISTANT_MODEL, models.strong || ASSISTANT_STRONG_MODEL])
 
   const requireAi = (req, res, next) => (userCanUseAi(req.user) ? next() : res.status(403).json({ message: AI_DENIED }))
 
@@ -687,7 +693,8 @@ function createAssistantRouter({
           conversation: conversation._id,
           user: userId,
           role: 'assistant',
-          content: String(content || '').slice(0, LIMITS.answerMax),
+          // 停止、出錯時存的是串流途中的文字（partial），一樣修掉簡體字、英文虛詞與照抄的說明字樣（完成的已經修過，再修一次結果不變）
+          content: stripLeakedLabels(cleanAiText(String(content || ''))).slice(0, LIMITS.answerMax),
           source: 'ai',
           status,
           tools: turn?.toolsUsed || [],
@@ -784,8 +791,9 @@ function createAssistantRouter({
           { role: 'user', content: question },
         ]
         const messages = messagesFor(search)
-        // 依題型挑模型（2026-12-10）：整理、比較、新聞重點用較強的模型，其他用 DeepSeek；自動上網查的第二輪也用同一個
-        route = pickAssistantModel({ question, context, newsVisible: canUseStock(req.user) })
+        // 挑模型（2026-12-10，routing.js）：預設 DeepSeek；指著前面回答的追問、解讀本人的紀錄才用較強的模型。
+        // 自動上網查的第二輪也用同一個。有沒有前面的對話：還沒併進摘要的歷史或摘要；本人的紀錄：後端查得到的才算
+        route = pickAssistantModel({ question, hasHistory: history.length > 0 || Boolean(summary), hasOwnRecord: Boolean(resolved.record), models })
         // 只有成功跑完的那一輪才扣掉：停止時串流會丟錯，那一輪 OpenRouter 已經收費但不回報
         // 已經中斷才開始的那一輪不會真的送出（fetch 直接失敗），不算
         const stream = (options) => {
@@ -854,12 +862,6 @@ function createAssistantRouter({
               onDelta(note)
             }
           }
-          // 回答提到財經新聞頁的新聞：附上那幾則的連結（頁面上的資料，不是上網查到的）
-          if ((context?.refs?.news || turn.toolsUsed.includes('searchNews')) && canUseStock(req.user) && deps.news?.citationsIn && partial.trim()) {
-            const fromPage = await Promise.resolve(deps.news.citationsIn(partial)).catch(() => [])
-            const seen = new Set(turn.citations.map((item) => item.url))
-            turn = { ...turn, citations: [...turn.citations, ...fromPage.filter((item) => item.url.length <= 500 && !seen.has(item.url))] }
-          }
         } catch (error) {
           failedUsage = error.usage || null
           failedModel = error.model || null
@@ -867,7 +869,24 @@ function createAssistantRouter({
         }
         return { model: turn.model, usage: turn.usage }
       },
-      onComplete: async ({ text }) => {
+      onComplete: async ({ text: written }) => {
+        // 寫完後的整理（answerFormat.js）：拿掉照抄的說明字樣；引用了財經新聞頁的新聞時，列表最多 8 則
+        let text = stripLeakedLabels(written)
+        // 回答提到財經新聞頁的新聞：附上那幾則的連結（頁面上的資料，不是上網查到的）。用整理後的全文比對，拿掉的那幾則不附
+        if ((context?.refs?.news || turn.toolsUsed.includes('searchNews')) && canUseStock(req.user) && deps.news?.citationsIn && text.trim()) {
+          const citationsOf = (value) => Promise.resolve(deps.news.citationsIn(value)).catch(() => [])
+          let fromPage = await citationsOf(text)
+          // 是新聞列表（對到頁面新聞至少 NEWS_LIST_MIN 則）才截；順帶提到一兩則新聞的回答不動（2026-12-10 審查）
+          if (fromPage.length >= NEWS_LIST_MIN) {
+            const capped = capListItems(text)
+            if (capped !== text) {
+              text = capped
+              fromPage = await citationsOf(text)
+            }
+          }
+          const seen = new Set(turn.citations.map((item) => item.url))
+          turn = { ...turn, citations: [...turn.citations, ...fromPage.filter((item) => item.url.length <= 500 && !seen.has(item.url))] }
+        }
         if (turn.citations.length) writeEvent({ type: 'citations', items: turn.citations, searchedAt })
         const saved = await saveReply({ status: 'complete', content: text })
         // 只用公開工具、沒有建議上網查的回答才放進共用快取

@@ -5,8 +5,9 @@
 // 備援：DeepSeek 所有服務商都不能用時才改用 Haiku 5.5（OpenRouter 的 models 清單依序嘗試）。摘要（D4）也用同一組
 const ASSISTANT_MODEL = process.env.OPENROUTER_ASSISTANT_MODEL || 'deepseek/deepseek-v4.1-flash-1017'
 const ASSISTANT_FALLBACK_MODEL = process.env.OPENROUTER_ASSISTANT_FALLBACK_MODEL || 'anthropic/claude-haiku-5.5'
-// 整理型題目用的較強模型（2026-12-10 協調，使用者要回答更精確、更有條理）：新聞重點、整理、比較、歸納改用 Haiku 5.5，
-// 每百萬 token 0.10／0.50（DeepSeek 的 5 倍／2.5 倍），它出錯時改用 DeepSeek。哪些題目算整理型見 routing.js
+// 較強的模型（Haiku 5.5，每百萬 token 0.10／0.50，DeepSeek 的 5 倍／2.5 倍），它出錯時改用 DeepSeek。
+// 2026-12-10 起只用在「指著前面回答的追問」與「解讀本人的占卜紀錄」（20 題比較後調整，見 routing.js）；
+// 原本的整理型（新聞重點、整理、比較）改回 DeepSeek。環境變數名稱沿用，設成和 ASSISTANT_MODEL 一樣就是不分流
 const ASSISTANT_STRONG_MODEL = process.env.OPENROUTER_ASSISTANT_STRONG_MODEL || 'anthropic/claude-haiku-5.5'
 // 每百萬 token 的單價（美元），只用來估「中途停止時沒跑完那一輪」的費用（OpenRouter 不回報）；
 // 實際花費照 OpenRouter 回報的 cost 記。不在表裡的模型用最貴的那組估（寧可多算，月預算是保險）

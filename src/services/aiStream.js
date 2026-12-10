@@ -6,6 +6,7 @@
 //   - 開始串流前 AI 拒絕產生 → 422；串流途中出錯 → error 事件
 //   - 用量記錄附上 token 數與費用（項目 6：觀察快取值不值得留；不記問題內容）
 const { startNdjson } = require('../lib/ndjsonStream')
+const { toTraditional, cleanAiText } = require('../lib/zhText')
 const { NarrationRefusedError } = require('./narrationService')
 
 const BUSY_MESSAGE = '上一個 AI 解讀還在進行，請等它完成。'
@@ -119,6 +120,7 @@ async function streamAiResponse({ res, run, usage, onStarted = null, onComplete 
   const abort = controller || watchClose(res)
   const writeEvent = (event) => res.write(`${JSON.stringify(event)}\n`)
   let text = ''
+  let raw = ''
   let pending = null
   try {
     const result = await run({
@@ -129,12 +131,18 @@ async function streamAiResponse({ res, run, usage, onStarted = null, onComplete 
         pending = usage.record()
         if (onStarted) onStarted(writeEvent)
       },
+      // 簡體字邊送邊換成繁體（逐字換，不用等整句）；夾在中文裡的英文虛詞要看前後文，寫完再修（2026-12-10）
+      // 全文另外留一份沒換過的（raw）：寫完再整篇修，才看得出「过热（過熱）」這種 AI 自己補的括號
       onDelta: (delta) => {
-        text += delta
-        writeEvent({ type: 'delta', text: delta })
+        const clean = toTraditional(delta, raw.slice(-1))
+        raw += delta
+        text += clean
+        writeEvent({ type: 'delta', text: clean })
       },
     })
     if (usage.report) void usage.report(pending, result?.usage, result?.model)
+    // 存檔與 done 事件用修好的全文（小助手前端收到 done 會用存好的內容取代串流的文字）
+    text = cleanAiText(raw)
     const extra = onComplete ? await onComplete({ text, model: result?.model }) : {}
     writeEvent({ type: 'done', model: result?.model, ...extra })
     res.end()
