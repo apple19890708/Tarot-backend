@@ -29,6 +29,7 @@ const { createTarotRouter } = require('./routes/tarot')
 const { createAssistantRouter } = require('./routes/assistant')
 const { createRecordResolvers } = require('./services/assistant/records')
 const { createTarotCardFinder } = require('./services/assistant/tarotCards')
+const { createNewsLookup } = require('./services/assistant/newsLookup')
 const LenormandReading = require('./models/LenormandReading')
 const ThothReading = require('./models/ThothReading')
 const { createNotificationCenter } = require('./services/notificationCenter')
@@ -51,7 +52,7 @@ const { buildMarketSnapshot, warmUpMarket, defaultMarketService } = require('./s
 const { recordCalls } = require('./services/market/tracking')
 const { createMarketRouter } = require('./routes/market')
 const { createMarketAnalysisRouter } = require('./routes/marketAnalysis')
-const { createFinanceNewsRouter } = require('./routes/financeNews')
+const { createFinanceNewsRouter, LIST_DAYS: FINANCE_NEWS_LIST_DAYS, LIST_LIMIT: FINANCE_NEWS_LIST_LIMIT } = require('./routes/financeNews')
 const FinanceNews = require('./models/FinanceNews')
 const FinanceNewsAnalysis = require('./models/FinanceNewsAnalysis')
 const MarketAiUsage = require('./models/MarketAiUsage')
@@ -225,6 +226,13 @@ app.use(
     // 找到才依 id 查牌義。AI 給的名稱不會變成查詢語法
     findTarotCard: createTarotCardFinder({ Card }),
     market: defaultMarketService,
+    // 財經新聞頁（2026-12-10：回答先看頁面）：和財經新聞分頁同一份資料。financeNewsSync 在下面才建立，用到時才讀
+    news: createNewsLookup({
+      financeNews: { list: (options) => financeNewsSync.list(options) },
+      MarketWatch,
+      listDays: FINANCE_NEWS_LIST_DAYS,
+      listLimit: FINANCE_NEWS_LIST_LIMIT,
+    }),
   }),
 )
 

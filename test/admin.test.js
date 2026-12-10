@@ -284,3 +284,39 @@ test('開通權限：信箱沒驗證過的會員不能開通（回 409），收�
     assert.equal(users.get(MEMBER_ID).stockAccess, false)
   })
 })
+
+test('AI 小助手回饋（管理者）：新的在前、可以只看 up 或 down、帶快照與回饋的人（只有 email 與名稱）', async () => {
+  const { app } = buildAdmin()
+  const seen = []
+  const rows = [
+    { _id: 'f2', user: { _id: MEMBER_ID, email: 'm@example.com', passwordHash: 'x' }, message: 'm2', conversation: 'c1', rating: 'down', reasons: ['ignoredPage'], comment: '沒看畫面', snapshot: { question: '今天有什麼大新聞', contextPage: 'market' }, updatedAt: new Date(2) },
+    { _id: 'f1', user: null, message: 'm1', conversation: 'c1', rating: 'up', reasons: [], comment: '', snapshot: {}, updatedAt: new Date(1) },
+  ]
+  buildAdmin.lastModels.AssistantFeedback = {
+    countDocuments: async (filter) => (seen.push(['count', filter]), rows.filter((row) => !filter.rating || row.rating === filter.rating).length),
+    find: (filter) => {
+      const chain = {
+        sort: (spec) => (seen.push(['sort', spec]), chain),
+        skip: () => chain,
+        limit: () => chain,
+        populate: (path, fields) => (seen.push(['populate', path, fields]), chain),
+        lean: async () => rows.filter((row) => !filter.rating || row.rating === filter.rating),
+      }
+      return chain
+    },
+  }
+  await withServer(app, async (base) => {
+    const all = await (await fetch(`${base}/api/admin/assistant-feedback`)).json()
+    assert.equal(all.total, 2)
+    assert.deepEqual(all.items.map((item) => item.id), ['f2', 'f1'])
+    assert.deepEqual(all.items[0].user, { id: MEMBER_ID, email: 'm@example.com', displayName: 'm' })
+    assert.equal(all.items[1].user, null)
+    assert.equal(all.items[0].snapshot.question, '今天有什麼大新聞')
+    assert.ok(!JSON.stringify(all).includes('passwordHash'))
+    const down = await (await fetch(`${base}/api/admin/assistant-feedback?rating=down`)).json()
+    assert.deepEqual(down.items.map((item) => item.rating), ['down'])
+    assert.equal((await fetch(`${base}/api/admin/assistant-feedback?rating=meh`)).status, 400)
+  })
+  assert.deepEqual(seen.find((entry) => entry[0] === 'sort')[1], { updatedAt: -1, _id: -1 })
+  assert.deepEqual(seen.find((entry) => entry[0] === 'populate').slice(1), ['user', 'email displayName'])
+})

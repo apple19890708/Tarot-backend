@@ -19,6 +19,8 @@ const { rateLimit } = require('express-rate-limit')
 const ConversationModel = require('../models/AssistantConversation')
 const MessageModel = require('../models/AssistantMessage')
 const AnswerCacheModel = require('../models/AssistantAnswerCache')
+const FeedbackModel = require('../models/AssistantFeedback')
+const { FEEDBACK_REASONS } = FeedbackModel
 const MarketAiUsage = require('../models/MarketAiUsage')
 const { userCanUseAi } = require('../middleware/auth')
 const { isNarrationAvailable, streamChat } = require('../services/narrationService')
@@ -29,7 +31,7 @@ const { createAssistantQuota } = require('../services/assistant/quota')
 const { createKnowledge } = require('../services/assistant/knowledge')
 const { parseContext, resolveContext, cacheScopeOf, isRecordId, storedRefs, contextFromStored, TEXT_STRIP } = require('../services/assistant/context')
 const { createToolRunner, PUBLIC_TOOLS } = require('../services/assistant/tools')
-const { runAssistantTurn, summarize } = require('../services/assistant/chat')
+const { runAssistantTurn, summarize, mergeUsage } = require('../services/assistant/chat')
 const { buildSystemMessage, buildSummaryMessages } = require('../services/assistant/prompt')
 const { estimateTokens, splitHistory, toChatMessages, conversationState, fallbackSummary } = require('../services/assistant/history')
 const { questionCacheable, answerCacheable, contentVersion, cacheKey } = require('../services/assistant/cachePolicy')
@@ -52,7 +54,7 @@ const MESSAGE_PAGE_SIZE = 30
 const HISTORY_LOAD = 80
 
 const CONVERSATION_FIELDS = 'title pinned messageCount tokenEstimate lastMessageAt createdAt continuedFrom summary summaryUpTo'
-const MESSAGE_FIELDS = 'conversation role content contextLabel citations searchedAt tools status source suggestSearch truncated createdAt'
+const MESSAGE_FIELDS = 'conversation role content contextLabel citations searchedAt autoSearched tools status source suggestSearch truncated feedback createdAt'
 
 // 每個會員每分鐘的上限（記憶體計數，Cloud Run 多實例各算各的，只當第一道；每日次數以資料庫為準）
 function createUserLimiter({ limit, message }) {
@@ -100,6 +102,8 @@ function messageJSON(message) {
     status: message.status || 'complete',
     source: message.source ?? null,
     suggestSearch: Boolean(message.suggestSearch),
+    autoSearched: Boolean(message.autoSearched),
+    feedback: message.feedback === 'up' || message.feedback === 'down' ? message.feedback : null,
     truncated: Boolean(message.truncated),
     createdAt: message.createdAt,
   }
@@ -131,16 +135,21 @@ function createAssistantRouter({
   records = {},
   findTarotCard = null,
   market = null,
+  // 財經新聞頁（2026-12-10）：createNewsLookup 的結果（overview、search、citationsIn）
+  news = null,
+  // 回饋（2026-12-10）
+  Feedback = FeedbackModel,
   canUseStock = defaultCanUseStock,
   now = () => new Date(),
   sendLimiter = createUserLimiter({ limit: 10, message: '送出太頻繁了，請稍後再試。' }),
   createLimiter = createUserLimiter({ limit: 10, message: '開聊天室太頻繁了，請稍後再試。' }),
+  feedbackLimiter = createUserLimiter({ limit: 30, message: '回饋送出太頻繁了，請稍後再試。' }),
 } = {}) {
   if (typeof requireAuth !== 'function') throw new Error('createAssistantRouter 需要 requireAuth。')
   const router = express.Router()
   router.use(requireAuth)
 
-  const deps = { knowledge, records, findTarotCard, market, canUseStock, now }
+  const deps = { knowledge, records, findTarotCard, market, news, canUseStock, now }
   // 共用快取的內容版本：提示詞、功能說明、名詞、手冊、模型任何一個改了，舊答案就不再命中（S1）
   const cacheVersion = contentVersion([SYSTEM_PROMPT, knowledge.version || '', ASSISTANT_MODEL])
 
@@ -333,6 +342,118 @@ function createAssistantRouter({
     }
   })
 
+  // ---- 回饋（2026-12-10 使用者：「要有針對回復做出回饋，方便你後續校正」）----
+
+  function parseFeedback(body) {
+    if (body.rating !== 'up' && body.rating !== 'down') return { error: 'rating 要是 up 或 down。' }
+    let reasons = []
+    if (body.reasons !== undefined && body.reasons !== null) {
+      if (!Array.isArray(body.reasons) || body.reasons.length > 5 || !body.reasons.every((reason) => typeof reason === 'string' && Object.hasOwn(FEEDBACK_REASONS, reason))) {
+        return { error: '回饋原因不正確。' }
+      }
+      reasons = [...new Set(body.reasons)]
+      if (reasons.length && body.rating === 'up') return { error: '只有「沒幫助」可以選原因。' }
+    }
+    let comment = ''
+    if (body.comment !== undefined && body.comment !== null) {
+      if (typeof body.comment !== 'string') return { error: '回饋文字格式不正確。' }
+      comment = body.comment.replace(CONTENT_STRIP, '').trim()
+      if (comment.length > LIMITS.feedbackCommentMax) return { error: `回饋文字最多 ${LIMITS.feedbackCommentMax} 字。` }
+    }
+    return { rating: body.rating, reasons, comment }
+  }
+
+  const feedbackJSON = (feedback) => ({
+    rating: feedback.rating,
+    reasons: feedback.reasons || [],
+    comment: feedback.comment || '',
+    updatedAt: feedback.updatedAt ? new Date(feedback.updatedAt).toISOString() : null,
+  })
+
+  async function findOwnReply(id, userId) {
+    if (!isRecordId(id)) return null
+    return Message.findOne({ _id: id, user: userId, role: 'assistant' })
+  }
+
+  // 回饋當下的快照：這則回答、它前面那個問題、當時附的畫面（依定位重新查，只查本人的）
+  async function feedbackSnapshot(reply, userId, user) {
+    const question = await Message.findOne({ conversation: reply.conversation, user: userId, role: 'user', createdAt: { $lte: reply.createdAt } })
+      .sort({ createdAt: -1, _id: -1 })
+      .select('content contextLabel contextRefs contextPage')
+    let contextDigest = ''
+    const context = question ? contextFromStored(question.contextRefs, question.contextPage) : null
+    if (context) {
+      const resolved = await resolveContext(context, { userId, user, deps, question: question.content }).catch((error) => {
+        console.error('小助手回饋重新查畫面脈絡失敗：', error.message)
+        return null
+      })
+      contextDigest = String(resolved?.text || '').slice(0, 3000)
+    }
+    return {
+      question: String(question?.content || '').slice(0, 1000),
+      answer: String(reply.content || '').slice(0, LIMITS.answerMax),
+      answeredAt: reply.createdAt || null,
+      status: reply.status || null,
+      source: reply.source || null,
+      contextLabel: question?.contextLabel || '',
+      contextPage: question?.contextPage || null,
+      contextRefs: question?.contextRefs || null,
+      contextDigest,
+      searchedAt: reply.searchedAt || null,
+      autoSearched: Boolean(reply.autoSearched),
+      tools: reply.tools || [],
+      citations: (reply.citations || []).map(({ title, url }) => ({ title, url })),
+      truncated: Boolean(reply.truncated),
+      model: reply.usage?.model || null,
+    }
+  }
+
+  // 給回饋（同一則重送就覆蓋）。只要登入、只能評自己的回答；不需要 AI 權限、不扣次數
+  router.put('/messages/:id/feedback', feedbackLimiter, async (req, res, next) => {
+    try {
+      if (!ensureDatabase(res)) return
+      const userId = req.auth.userId
+      const parsed = parseFeedback(req.body || {})
+      if (parsed.error) return res.status(400).json({ message: parsed.error })
+      const reply = await findOwnReply(req.params.id, userId)
+      if (!reply) return res.status(404).json({ message: MESSAGE_NOT_FOUND })
+      const existing = await Feedback.findOne({ user: userId, message: reply._id }).select('_id')
+      if (!existing && (await Feedback.countDocuments({ user: userId })) >= LIMITS.feedbackPerUser) {
+        return res.status(409).json({ code: 'FEEDBACK_LIMIT', message: `每人最多保留 ${LIMITS.feedbackPerUser} 則回饋。` })
+      }
+      const update = {
+        $set: { conversation: reply.conversation, rating: parsed.rating, reasons: parsed.reasons, comment: parsed.comment, snapshot: await feedbackSnapshot(reply, userId, req.user) },
+      }
+      const filter = { user: userId, message: reply._id }
+      let saved
+      try {
+        saved = await Feedback.findOneAndUpdate(filter, update, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true })
+      } catch (error) {
+        // 同一則同時送兩次：唯一索引擋下第二個新增，改成更新
+        if (error?.code !== 11000) throw error
+        saved = await Feedback.findOneAndUpdate(filter, update, { returnDocument: 'after' })
+      }
+      await Message.updateOne({ _id: reply._id, user: userId }, { $set: { feedback: parsed.rating } })
+      res.json({ feedback: feedbackJSON(saved) })
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.delete('/messages/:id/feedback', async (req, res, next) => {
+    try {
+      if (!ensureDatabase(res)) return
+      const userId = req.auth.userId
+      const reply = await findOwnReply(req.params.id, userId)
+      if (!reply) return res.status(404).json({ message: MESSAGE_NOT_FOUND })
+      await Feedback.deleteOne({ user: userId, message: reply._id })
+      await Message.updateOne({ _id: reply._id, user: userId }, { $set: { feedback: null } })
+      res.json({ deleted: true })
+    } catch (error) {
+      next(error)
+    }
+  })
+
   // ---- 送出問題 ----
 
   function parseMessageBody(body) {
@@ -464,6 +585,8 @@ function createAssistantRouter({
       try {
         const allowed = await quota.check(req.auth, { search: parsed.search })
         if (!allowed.allowed) return res.status(allowed.status).json({ code: allowed.code, message: allowed.message, usage: allowed.usage })
+        // 自動上網查（2026-12-10）：今天還有上網查次數才讓 AI 要求（admin 不限）
+        const autoSearch = !parsed.search && (req.auth.role === 'admin' || Number(allowed.usage?.searchRemaining) > 0)
         // 上鎖後重新讀聊天室與重新產生的對象：同一人連按兩次、或前一則剛存好時，等鎖前的檢查可能已經過時
         const current = await findOwnConversation(req.params.id, userId)
         if (!current) return res.status(404).json({ message: NOT_FOUND })
@@ -482,7 +605,7 @@ function createAssistantRouter({
         // 畫面脈絡：依 id 自己查（只查本人的）。放在次數與預算檢查之後：用完的人不再觸發股票下載或重建紀錄
         const resolved = await resolveContext(context, { userId, user: req.user, deps, question })
         if (controller.signal.aborted) return endAborted(res)
-        await answerWithAi({ req, res, controller, conversation: current, question, previous, userMessage, context, resolved, search: parsed.search, cacheKey: key })
+        await answerWithAi({ req, res, controller, conversation: current, question, previous, userMessage, context, resolved, search: parsed.search, autoSearch, cacheKey: key })
       } finally {
         quota.release(userId)
       }
@@ -513,10 +636,12 @@ function createAssistantRouter({
     }
   }
 
-  async function streamAnswer({ req, res, controller, conversation, question, previous, userMessage, resolved, search, cacheKey: key, state, newQuestion }) {
+  async function streamAnswer({ req, res, controller, conversation, question, previous, userMessage, context, resolved, search, autoSearch = false, cacheKey: key, state, newQuestion }) {
     const userId = req.auth.userId
     const assistantId = new mongoose.Types.ObjectId()
-    const searchedAt = search ? now() : null
+    // 自動上網查時改成那一刻（2026-12-10）
+    let searchedAt = search ? now() : null
+    let autoSearched = false
 
     // 還沒併進摘要的歷史（不含這次的問題、不含要重新產生的那則）
     const exclude = new Set([String(userMessage._id), previous ? String(previous._id) : ''])
@@ -557,6 +682,7 @@ function createAssistantRouter({
           tools: turn?.toolsUsed || [],
           citations: status === 'complete' ? turn?.citations || [] : [],
           searchedAt: status === 'complete' ? searchedAt : null,
+          autoSearched: status === 'complete' && autoSearched,
           suggestSearch: status === 'complete' && Boolean(turn?.suggestSearch),
           truncated: status === 'complete' && Boolean(turn?.truncated),
           usage: { model: turn?.model || null, promptTokens: turn?.usage?.prompt_tokens ?? null, completionTokens: turn?.usage?.completion_tokens ?? null, cost: turn?.usage?.cost ?? null },
@@ -641,11 +767,12 @@ function createAssistantRouter({
           }
         }
         const tools = createToolRunner({ deps, userId, user: req.user, contextRecord: resolved.record })
-        const messages = [
-          buildSystemMessage({ summary, contextText: resolved.text, now: now(), search }),
+        const messagesFor = (searchThis) => [
+          buildSystemMessage({ summary, contextText: resolved.text, now: now(), search: searchThis, autoSearch }),
           ...toChatMessages(recent),
           { role: 'user', content: question },
         ]
+        const messages = messagesFor(search)
         // 聊天室的累計 token（2-5 的上限）：每則算一次送出的輸入估算，不加總工具來回的每一輪（審查：加總會在 10 則左右就滿）
         promptTokens = messages.reduce((sum, message) => sum + estimateTokens(typeof message.content === 'string' ? message.content : message.content.map((part) => part.text).join('')), 0)
         try {
@@ -665,6 +792,47 @@ function createAssistantRouter({
             onDelta(text)
           },
           })
+          // AI 判斷畫面和網站的資料答不了、要上網（整則只寫了標記，一個字都沒送出）：同一個請求接著上網查（2026-12-10）
+          if (turn.needsSearch && !signal.aborted) {
+            const first = turn
+            if (autoSearch) {
+              writeEvent({ type: 'status', label: '畫面上的資料不夠，改上網查' })
+              searchedAt = now()
+              autoSearched = true
+              searchPending = quota.record(userId, 'assistantSearch')
+              const second = await runAssistantTurn({
+                stream: ai.stream,
+                messages: messagesFor(true),
+                executeTool: tools.execute,
+                search: true,
+                signal,
+                onStatus: (label) => writeEvent({ type: 'status', label }),
+                onUsage: (usage, model) => {
+                  roundUsage = mergeUsage(first.usage, usage)
+                  roundModel = model
+                },
+                onDelta: (text) => {
+                  partial += text
+                  onDelta(text)
+                },
+              }).catch((error) => {
+                error.usage = mergeUsage(first.usage, error.usage)
+                throw error
+              })
+              turn = { ...second, usage: mergeUsage(first.usage, second.usage), toolsUsed: [...new Set([...first.toolsUsed, ...second.toolsUsed])] }
+            } else {
+              // 沒有告訴它可以要求上網（次數用完）卻還是寫了標記：給一句說明，不留空白回答
+              const note = '這個問題需要網路上的最新資料，但今天的上網查已經用完（台灣時間明天 0:00 恢復）。可以換個和這一頁有關的問法。'
+              partial += note
+              onDelta(note)
+            }
+          }
+          // 回答提到財經新聞頁的新聞：附上那幾則的連結（頁面上的資料，不是上網查到的）
+          if ((context?.refs?.news || turn.toolsUsed.includes('searchNews')) && deps.news?.citationsIn && partial.trim()) {
+            const fromPage = await Promise.resolve(deps.news.citationsIn(partial)).catch(() => [])
+            const seen = new Set(turn.citations.map((item) => item.url))
+            turn = { ...turn, citations: [...turn.citations, ...fromPage.filter((item) => item.url.length <= 500 && !seen.has(item.url))] }
+          }
         } catch (error) {
           failedUsage = error.usage || null
           failedModel = error.model || null
@@ -677,7 +845,7 @@ function createAssistantRouter({
         const saved = await saveReply({ status: 'complete', content: text })
         // 只用公開工具、沒有建議上網查的回答才放進共用快取
         // 答案裡有日期、當下的時間詞或星空主題的也不存（S1）
-        if (saved?.reply && key && !history.length && !turn.suggestSearch && !turn.truncated && answerCacheable(saved.reply.content) && turn.toolsUsed.every((name) => PUBLIC_TOOLS.has(name))) {
+        if (saved?.reply && key && !history.length && !searchedAt && !turn.suggestSearch && !turn.truncated && answerCacheable(saved.reply.content) && turn.toolsUsed.every((name) => PUBLIC_TOOLS.has(name))) {
           const expireAt = new Date(now().getTime() + LIMITS.cacheDays * 86_400_000)
           void Promise.resolve(
             AnswerCache.updateOne({ key }, { $setOnInsert: { key, answer: saved.reply.content, tools: turn.toolsUsed, expireAt } }, { upsert: true }),

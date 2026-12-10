@@ -25,6 +25,7 @@ const USER_DATA_MODELS = [
   // v32 AI 小助手的聊天室與訊息
   'AssistantConversation',
   'AssistantMessage',
+  'AssistantFeedback',
 ]
 
 // models：{ 名稱: Model }，測試時換成假的

@@ -22,6 +22,8 @@ const LIMITS = Object.freeze({
   // 附上紀錄或手冊案例時，「當時的 AI 解讀」另外放進畫面脈絡的上限（字）。中文約 1 字 1 token，
   // 總共多 3～4k token；DeepSeek 每則多不到 US$0.0001（2026-12-09 協調：使用者附了紀錄，回答要針對紀錄的內容）
   narrationChars: 4000,
+  // 財經新聞頁（2026-12-10）：篩選、各主題則數、最新 15 則（一則約 60 字）。另外算，不和頁面其他內容搶
+  newsContextChars: 2000,
   // getMyRecord 的結果上限（含解讀段落；其他工具照 toolResultChars）
   recordToolChars: 5000,
   summaryChars: 1200,
@@ -34,6 +36,9 @@ const LIMITS = Object.freeze({
   conversationsPerUser: 200,
   pinnedPerUser: 20,
   titleMax: 40,
+  // 回饋（2026-12-10）：文字最多 500 字；每人最多保留 1000 則（防止灌資料）
+  feedbackCommentMax: 500,
+  feedbackPerUser: 1000,
   // 工具（2-3）：每則回答最多呼叫 4 次，每個結果截到 2,000 字
   toolCalls: 4,
   toolResultChars: 2000,

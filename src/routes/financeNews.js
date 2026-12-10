@@ -354,4 +354,4 @@ function createFinanceNewsRouter({
   return router
 }
 
-module.exports = { createFinanceNewsRouter, pickWatchesForAi, DAILY_LIMIT, COOLDOWN_MS, AI_NEWS_LIMIT, AI_WATCH_LIMIT }
+module.exports = { createFinanceNewsRouter, pickWatchesForAi, DAILY_LIMIT, COOLDOWN_MS, AI_NEWS_LIMIT, AI_WATCH_LIMIT, LIST_DAYS, LIST_LIMIT }

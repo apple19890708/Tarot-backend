@@ -18,6 +18,10 @@ const assistantMessageSchema = new mongoose.Schema(
     contextPage: { type: String, default: null, maxlength: 40 },
     citations: { type: [{ _id: false, title: { type: String, maxlength: 200 }, url: { type: String, maxlength: 500 } }], default: [] },
     searchedAt: { type: Date, default: null },
+    // AI 判斷畫面與網站的資料答不了、自動上網查的（2026-12-10）；使用者按「上網查」的是 false
+    autoSearched: { type: Boolean, default: false },
+    // 使用者對這則回答的評分（2026-12-10）：詳細的原因與文字存在 AssistantFeedback，這裡只給列表顯示按鈕狀態
+    feedback: { type: String, enum: ['up', 'down', null], default: null },
     // 這則回答用了哪些工具（只記名稱）
     tools: { type: [String], default: [] },
     status: { type: String, enum: ['complete', 'stopped', 'error'], default: 'complete' },

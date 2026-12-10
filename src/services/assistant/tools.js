@@ -6,6 +6,8 @@ const { clip, describeReading, pickNarration, isRecordId, RECORD_KINDS, savedDat
 const thothCards = require('../../data/thoth/cards')
 const lenormandCards = require('../../data/lenormand/cards')
 const { squash } = require('./knowledge')
+const { NEWS_THEMES } = require('../../data/newsThemes')
+const { NEWS_REGIONS, isNewsTheme } = require('./newsLookup')
 
 // OpenRouter（OpenAI 相容）的 function 定義。說明要短：每次請求都會送，算輸入 token
 const TOOL_DEFINITIONS = [
@@ -61,6 +63,23 @@ const TOOL_DEFINITIONS = [
       parameters: { type: 'object', properties: { code: { type: 'string', description: '台股代號，例如 2330' } }, required: ['code'] },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'searchNews',
+      description: '查網站「財經新聞」頁上的新聞（最近 3 天，同一事件只列一則）。問新聞時先用這個，不要用你自己記得的新聞。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '關鍵詞，空白分開，例如「聯準會 降息」；只看主題時給空字串' },
+          theme: { type: 'string', enum: NEWS_THEMES.map((theme) => theme.key), description: '主題' },
+          region: { type: 'string', enum: NEWS_REGIONS, description: '地區：tw 台灣、intl 國際' },
+          watchedOnly: { type: 'boolean', description: '只看和使用者追蹤清單有關的' },
+        },
+        required: ['query'],
+      },
+    },
+  },
 ]
 
 const TOOL_NAMES = TOOL_DEFINITIONS.map((tool) => tool.function.name)
@@ -72,7 +91,8 @@ function toStrict(tool) {
   const { properties, required = [] } = tool.function.parameters
   const strictProperties = {}
   for (const [key, schema] of Object.entries(properties)) {
-    strictProperties[key] = required.includes(key) ? schema : { ...schema, type: [schema.type, 'null'] }
+    // 選填的改成可以是 null；有 enum 的也要把 null 放進 enum，不然 null 會被 schema 擋掉
+    strictProperties[key] = required.includes(key) ? schema : { ...schema, type: [schema.type, 'null'], ...(schema.enum ? { enum: [...schema.enum, null] } : {}) }
   }
   return {
     type: 'function',
@@ -94,6 +114,7 @@ const STATUS_LABELS = {
   searchGuide: '搜尋學習手冊中',
   getMyRecord: '查你的紀錄中',
   getStockSnapshot: '查股票資料中',
+  searchNews: '查財經新聞中',
 }
 
 const asText = (value) => (typeof value === 'string' ? value.trim() : '')
@@ -208,6 +229,20 @@ function createToolRunner({ deps, userId, user, contextRecord = null }) {
       const card = await deps.market.getStockCard(value)
       if (!card) return '找不到這檔台股，或行情暫時取不到。'
       return formatStockCard(card)
+    },
+
+    // 財經新聞頁的新聞（2026-12-10：回答先看頁面）。和分頁同一份資料，要有金融股市權限
+    async searchNews({ query, theme, region, watchedOnly }) {
+      if (!deps.canUseStock?.(user)) return '這個帳號沒有金融股市權限，看不到財經新聞頁；可以請管理者開通。'
+      if (!deps.news?.search) return '財經新聞暫時無法使用。'
+      if (theme !== undefined && theme !== null && theme !== '' && !isNewsTheme(theme)) return `theme 要是 ${NEWS_THEMES.map((item) => item.key).join('、')} 其中之一。`
+      return deps.news.search({
+        userId,
+        query: asText(query),
+        theme: isNewsTheme(theme) ? theme : null,
+        region: NEWS_REGIONS.includes(region) ? region : 'all',
+        watchedOnly: watchedOnly === true,
+      })
     },
   }
 

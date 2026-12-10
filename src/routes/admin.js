@@ -14,6 +14,7 @@ const DEFAULT_MODELS = {
   MarketWatch: require('../models/MarketWatch'),
   MarketAlert: require('../models/MarketAlert'),
   PushSubscription: require('../models/PushSubscription'),
+  AssistantFeedback: require('../models/AssistantFeedback'),
 }
 const { DAILY_LIMIT: STOCK_AI_DAILY_LIMIT } = require('./marketAnalysis')
 const { startOfTaipeiDay } = require('../services/clock')
@@ -334,7 +335,49 @@ function createAdminRouter({ ensureDatabase, requireAdmin, models = DEFAULT_MODE
     }
   })
 
+  // AI 小助手的回饋（2026-12-10）：新的在前，可以只看 up 或 down。快照含問題、回答、畫面脈絡摘要，用來校正提示詞
+  router.get('/assistant-feedback', async (req, res, next) => {
+    try {
+      if (!ensureDatabase(res)) return
+      const { AssistantFeedback } = models
+      const filter = {}
+      if (req.query.rating !== undefined) {
+        if (req.query.rating !== 'up' && req.query.rating !== 'down') return res.status(400).json({ message: 'rating 要是 up 或 down。' })
+        filter.rating = req.query.rating
+      }
+      const page = Math.min(MAX_PAGE, Math.max(1, Number.parseInt(req.query.page || '1', 10) || 1))
+      const pageSize = 30
+      const [total, items] = await Promise.all([
+        AssistantFeedback.countDocuments(filter),
+        AssistantFeedback.find(filter)
+          .sort({ updatedAt: -1, _id: -1 })
+          .skip((page - 1) * pageSize)
+          .limit(pageSize)
+          .populate('user', 'email displayName')
+          .lean(),
+      ])
+      res.json({ page, pageSize, total, items: items.map(feedbackJSON) })
+    } catch (error) {
+      next(error)
+    }
+  })
+
   return router
+}
+
+function feedbackJSON(item) {
+  return {
+    id: String(item._id),
+    user: personOf(item.user),
+    messageId: String(item.message),
+    conversationId: String(item.conversation),
+    rating: item.rating,
+    reasons: item.reasons || [],
+    comment: item.comment || '',
+    snapshot: item.snapshot || {},
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  }
 }
 
 // 被 populate 的帳號只給 email 與名稱；帳號已被刪除時是 null

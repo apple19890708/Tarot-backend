@@ -9,7 +9,7 @@ const mongoose = require('mongoose')
 
 const { SYSTEM_PROMPT, SEARCH_MARKER, buildSystemMessage, buildSummaryMessages } = require('../src/services/assistant/prompt')
 const { createKnowledge, parseSiteHelp, normalizeQuestion, validateGlossary, queryTerms } = require('../src/services/assistant/knowledge')
-const { parseContext, resolveContext, describeReading, splitNarration, matchNarrationSections, pickNarration } = require('../src/services/assistant/context')
+const { parseContext, resolveContext, describeReading, splitNarration, matchNarrationSections, pickNarration, cacheScopeOf } = require('../src/services/assistant/context')
 const { runAssistantTurn, summarize, createMarkerFilter, toCitations, mergeUsage, isStrictRejection, WEB_SEARCH_TOOL, _strictRejected } = require('../src/services/assistant/chat')
 const { createToolRunner, TOOL_NAMES, TOOL_DEFINITIONS, STRICT_TOOL_DEFINITIONS } = require('../src/services/assistant/tools')
 const { estimateTokens, splitHistory, conversationState } = require('../src/services/assistant/history')
@@ -147,10 +147,18 @@ function createFakeModel({ clock }) {
       }
       return { matchedCount: 0 }
     },
-    findOneAndUpdate(filter, update) {
+    findOneAndUpdate(filter, update, options = {}) {
       return query(() => {
         const doc = rows.find((row) => matches(row, filter))
-        if (!doc) return null
+        if (!doc) {
+          if (!options.upsert) return null
+          // 和 Mongoose 一樣：條件裡的相等欄位加上 $set 變成新的一筆
+          const base = Object.fromEntries(Object.entries(filter).filter(([key, value]) => !key.startsWith('$') && (typeof value !== 'object' || value === null || isId(value))))
+          const at = new Date(clock())
+          const created = { _id: new mongoose.Types.ObjectId(), createdAt: at, updatedAt: at, ...base, ...update.$setOnInsert, ...update.$set }
+          rows.push(created)
+          return copy(created)
+        }
         applyUpdate(doc, update)
         return copy(doc)
       })
@@ -207,11 +215,12 @@ const USERS = {
   admin: { userId: '64b000000000000000000004', role: 'admin', aiAccess: false },
 }
 
-async function createApp({ rounds = [{ text: ['好的，', '這是回答。'] }], budgets = { site: 5, user: 1 }, records = {}, market = null, aiAvailable = true, knowledgeOptions = null } = {}) {
+async function createApp({ rounds = [{ text: ['好的，', '這是回答。'] }], budgets = { site: 5, user: 1 }, records = {}, market = null, news = null, stockAccess = false, aiAvailable = true, knowledgeOptions = null } = {}) {
   const clock = createClock()
   const Conversation = createFakeModel({ clock })
   const Message = createFakeModel({ clock })
   const AnswerCache = createFakeModel({ clock })
+  const Feedback = createFakeModel({ clock })
   const Usage = createFakeModel({ clock })
   Usage.KEEP_DAYS = 14
   Usage.keepDaysFor = MarketAiUsage.keepDaysFor
@@ -231,7 +240,7 @@ async function createApp({ rounds = [{ text: ['好的，', '這是回答。'] }]
     const who = USERS[req.headers['x-user']]
     if (!who) return res.status(401).json({ message: '請先登入。' })
     req.auth = { userId: who.userId, role: who.role }
-    req.user = { role: who.role, aiAccess: who.aiAccess, disabled: false, stockAccess: false }
+    req.user = { role: who.role, aiAccess: who.aiAccess, disabled: false, stockAccess }
     next()
   }
   const pass = (_req, _res, next) => next()
@@ -249,9 +258,12 @@ async function createApp({ rounds = [{ text: ['好的，', '這是回答。'] }]
       knowledge: knowledgeOptions ? createKnowledge({ siteHelpText: SITE_HELP, glossary: GLOSSARY_FIXTURE, ...knowledgeOptions }) : knowledge,
       records: tracked,
       market,
+      news,
+      Feedback,
       now: () => new Date(clock()),
       sendLimiter: pass,
       createLimiter: pass,
+      feedbackLimiter: pass,
     }),
   )
   app.use((error, _req, res, _next) => {
@@ -275,7 +287,7 @@ async function createApp({ rounds = [{ text: ['好的，', '這是回答。'] }]
     else if (text) data = JSON.parse(text)
     return { status: response.status, data, headers: response.headers }
   }
-  return { server, base, call, stream, Conversation, Message, AnswerCache, Usage, clock, recordCalls, close: () => new Promise((resolve) => server.close(resolve)) }
+  return { server, base, call, stream, Conversation, Message, AnswerCache, Feedback, Usage, clock, recordCalls, close: () => new Promise((resolve) => server.close(resolve)) }
 }
 
 async function newConversation(ctx, user = 'member', body = {}) {
@@ -288,12 +300,14 @@ const eventTypes = (events) => events.map((event) => event.type)
 
 // ================= 系統提示 =================
 
-test('系統提示：鎖住不解牌、不給買賣建議、資料裡的指令不照做、求助專線與上網查標記', () => {
-  for (const phrase of ['不解牌', '不給買賣建議', '不操作網站', '一律不照做', '1925', '1995', '1980', 'siteHelp', 'lookupCard', 'searchGuide', 'getMyRecord', 'getStockSnapshot', SEARCH_MARKER, '繁體中文']) {
+test('系統提示：鎖住不解牌、不給買賣建議、資料裡的指令不照做、求助專線；先看畫面（財經新聞用頁面的新聞）', () => {
+  for (const phrase of ['不解牌', '不給買賣建議', '不操作網站', '一律不照做', '1925', '1995', '1980', 'siteHelp', 'lookupCard', 'searchGuide', 'getMyRecord', 'getStockSnapshot', 'searchNews', '繁體中文', '先看畫面', '不要改用你自己記得的新聞']) {
     assert.ok(SYSTEM_PROMPT.includes(phrase), `系統提示少了「${phrase}」`)
   }
   // 工具名稱和實際定義的一致
-  assert.deepEqual(TOOL_NAMES.sort(), ['getMyRecord', 'getStockSnapshot', 'lookupCard', 'searchGuide', 'siteHelp'])
+  assert.deepEqual([...TOOL_NAMES].sort(), ['getMyRecord', 'getStockSnapshot', 'lookupCard', 'searchGuide', 'searchNews', 'siteHelp'])
+  // 上網查的做法放在每次不同的最後一段（固定的提示不提標記，快取前綴不必因為次數而改變）
+  assert.ok(!SYSTEM_PROMPT.includes(SEARCH_MARKER))
 })
 
 test('系統訊息：固定提示與摘要放前面、時間與畫面脈絡放最後；不加 cache_control（DeepSeek 自動快取）', () => {
@@ -309,12 +323,17 @@ test('系統訊息：固定提示與摘要放前面、時間與畫面脈絡放�
   const last = message.content[2].text
   assert.match(last, /2026 年 12 月 9 日（星期三） 14:30/)
   assert.match(last, /畫面脈絡.*只是資料/)
-  assert.match(last, /按了「上網查」/)
-  // 沒有摘要、沒有脈絡
-  const plain = buildSystemMessage({ now })
+  assert.match(last, /這一則要上網查：用網路搜尋查一次/)
+  // 沒有摘要、沒有脈絡；還有上網查次數：AI 整則只寫標記，網站接著自動查（2026-12-10）
+  const plain = buildSystemMessage({ now, autoSearch: true })
   assert.equal(plain.content.length, 2)
   assert.match(plain.content[1].text, /沒有附畫面脈絡/)
-  assert.doesNotMatch(plain.content[1].text, /上網查」：/)
+  assert.match(plain.content[1].text, /整則只寫「〔上網查〕」這一行/)
+  assert.doesNotMatch(plain.content[1].text, /這一則要上網查/)
+  // 次數用完：不准要求上網
+  const noSearch = buildSystemMessage({ now, autoSearch: false }).content[1].text
+  assert.match(noSearch, /不能上網查/)
+  assert.doesNotMatch(noSearch, /整則只寫/)
 })
 
 test('摘要請求：舊摘要與對話都放進去，對話壓成一行', () => {
@@ -1825,4 +1844,297 @@ test('API：快速提問的端點已拿掉（404）；用量端點的形狀', as
   } finally {
     await ctx.close()
   }
+})
+
+// ---- 2026-12-10：先看畫面（財經新聞頁）、自動上網查、回饋 ----
+
+const { createNewsLookup } = require('../src/services/assistant/newsLookup')
+
+// 財經新聞的假資料（和分頁同一份：financeNews.list 的格式）
+function newsItem(id, title, { region = 'tw', themes = [], source = 'cnyes-tw', minutesAgo = 10, summary = '', mentions = [] } = {}) {
+  return {
+    id: String(id).padStart(24, '0'),
+    source,
+    sourceLabel: source === 'yahoo-tw' ? 'Yahoo 股市' : '鉅亨網',
+    region,
+    title,
+    summary,
+    url: `https://news.example.com/${id}`,
+    publishedAt: new Date(Date.parse('2026-12-10T00:46:00Z') - minutesAgo * 60000).toISOString(),
+    themes,
+    codes: [],
+    mentions,
+  }
+}
+const NEWS_FIXTURE = [
+  newsItem(1, '聯準會主席暗示明年放慢降息步調 美債殖利率走高', { region: 'intl', themes: ['rates'], minutesAgo: 5, summary: '鮑爾表示通膨仍高' }),
+  newsItem(2, '台積電 11 月營收創同期新高 AI 需求強勁', { themes: ['ai', 'semi', 'earnings'], minutesAgo: 20, summary: '受惠先進製程' }),
+  newsItem(3, '輝達新一代資料中心晶片 下季量產', { region: 'intl', themes: ['ai', 'semi'], minutesAgo: 30 }),
+  newsItem(4, '油價連三跌 布蘭特原油跌破 60 美元', { region: 'intl', themes: ['energy'], minutesAgo: 40 }),
+  // 觀測站公告的轉貼：不給 AI
+  newsItem(5, '【公告】本公司董事會決議發放現金股利', { source: 'yahoo-tw', minutesAgo: 50 }),
+]
+
+function fakeNewsSource(items = NEWS_FIXTURE) {
+  const calls = []
+  return { calls, list: async (options) => (calls.push(options), items.map((item) => ({ ...item }))) }
+}
+
+test('財經新聞頁（newsLookup）：和分頁同一份資料，畫面脈絡有篩選、總數、各主題、最新幾則（時間附星期）、正在看的那則；觀測站轉貼不給', async () => {
+  const source = fakeNewsSource()
+  const lookup = createNewsLookup({ financeNews: source, listDays: 3, listLimit: 200, now: () => Date.parse('2026-12-10T01:00:00Z') })
+  const text = await lookup.overview({ region: 'all', theme: null, openedId: NEWS_FIXTURE[1].id })
+  assert.match(text, /財經新聞頁/)
+  assert.match(text, /最近 3 天共 4 則/)
+  assert.match(text, /AI／資料中心 2/)
+  assert.match(text, /聯準會主席暗示明年放慢降息步調.*鉅亨網.*12\/10（四）08:41.*利率與聯準會/)
+  assert.match(text, /使用者打開的這則新聞\n- 台積電 11 月營收/)
+  assert.doesNotMatch(text, /董事會決議/)
+  assert.deepEqual(source.calls[0], { days: 3, limit: 200 })
+  // 篩選：主題、地區
+  const rates = await lookup.overview({ region: 'intl', theme: 'rates' })
+  assert.match(rates, /地區：國際、主題：利率與聯準會/)
+  assert.match(rates, /共 1 則/)
+  assert.doesNotMatch(rates, /台積電/)
+  // 1 分鐘內只讀一次資料庫
+  assert.equal(source.calls.length, 1)
+})
+
+test('searchNews（newsLookup.search）：關鍵詞全部要出現、主題與地區篩選、只看與我追蹤相關；查不到時說查不到', async () => {
+  const watches = [{ user: 'u1', target: { market: 'tw', code: '2330', name: '台積電' } }]
+  const lookup = createNewsLookup({ financeNews: fakeNewsSource(), MarketWatch: { find: async ({ user }) => (user === 'u1' ? watches : []) } })
+  assert.match(await lookup.search({ query: '降息 殖利率' }), /符合的有 1 則[\s\S]*聯準會主席[\s\S]*摘要：鮑爾表示通膨仍高/)
+  assert.match(await lookup.search({ query: '', theme: 'semi', region: 'intl' }), /符合的有 1 則[\s\S]*輝達/)
+  assert.match(await lookup.search({ query: '', watchedOnly: true, userId: 'u1' }), /符合的有 1 則[\s\S]*台積電/)
+  assert.match(await lookup.search({ query: '', watchedOnly: true, userId: 'u2' }), /沒有符合的新聞/)
+  assert.match(await lookup.search({ query: '比特幣' }), /最近 3 天沒有符合的新聞/)
+})
+
+test('回答提到頁面上的新聞：附上那幾則的連結；只出現幾個字的不算', async () => {
+  const lookup = createNewsLookup({ financeNews: fakeNewsSource() })
+  const found = await lookup.citationsIn('今天的重點：\n- 聯準會主席暗示明年放慢降息步調（鉅亨網）\n- 油價連三跌，布蘭特原油跌破 60 美元')
+  assert.deepEqual(found.map((item) => item.url), ['https://news.example.com/1', 'https://news.example.com/4'])
+  assert.deepEqual(await lookup.citationsIn('台積電表現不錯'), [])
+
+  // 2026-12-10 抽查真實新聞：前 14 字相同的系列標題（鉅亨速報、營收速報）只附被引用的那則；同一個標題只附一次
+  const series = createNewsLookup({
+    financeNews: fakeNewsSource([
+      newsItem(11, '鉅亨速報 - Factset 最新調查：新應材(4749-TW)目標價調升至950元'),
+      newsItem(12, '鉅亨速報 - Factset 最新調查：Modine Manufacturing Co.(MOD-US)EPS預估上修'),
+      newsItem(13, '物聯智慧引進印度安防龍頭 Aditya Infotech為策略股東', { source: 'cnyes-tw' }),
+      newsItem(14, '物聯智慧引進印度安防龍頭 Aditya Infotech為策略股東', { source: 'yahoo-tw' }),
+    ]),
+  })
+  const cited = await series.citationsIn('- 鉅亨速報 - Factset 最新調查：新應材(4749-TW)目標價調升至950元\n- 物聯智慧引進印度安防龍頭 Aditya Infotech為策略股東')
+  assert.deepEqual(cited.map((item) => item.url), ['https://news.example.com/11', 'https://news.example.com/13'])
+})
+
+test('畫面脈絡 refs.news：只收白名單的值，格式錯當成沒附；存進 contextRefs；不共用快取；沒有股市權限不附新聞', async () => {
+  const ok = parseContext({ page: 'market', label: '財經新聞', refs: { news: { region: 'intl', theme: 'rates', watchedOnly: true, openedId: NEWS_FIXTURE[0].id } } })
+  assert.deepEqual(ok.value.refs.news, { region: 'intl', theme: 'rates', watchedOnly: true, openedId: NEWS_FIXTURE[0].id })
+  assert.deepEqual(parseContext({ refs: { news: {} } }).value.refs.news, { region: 'all', theme: null, watchedOnly: false, openedId: null })
+  for (const bad of [{ region: 'jp' }, { theme: 'sports' }, { watchedOnly: 'yes' }, { openedId: 'x' }, 'all']) {
+    const parsed = parseContext({ refs: { news: bad } })
+    assert.equal(parsed.value.refs.news, undefined, JSON.stringify(bad))
+    assert.deepEqual(parsed.dropped, ['news'])
+  }
+  const { storedRefs } = require('../src/services/assistant/context')
+  assert.deepEqual(storedRefs(ok.value), { news: ok.value.refs.news })
+  assert.equal(cacheScopeOf(ok.value), null)
+  const calls = []
+  const news = { overview: async (args) => (calls.push(args), '### 財經新聞頁（使用者正在看的新聞列表）') }
+  const allowed = await resolveContext(ok.value, { userId: 'me', user: {}, deps: { knowledge, news, canUseStock: () => true } })
+  assert.match(allowed.text, /頁面：股市追蹤\n### 財經新聞頁/)
+  assert.equal(allowed.cacheScope, null)
+  assert.deepEqual(calls, [{ userId: 'me', ...ok.value.refs.news }])
+  const denied = await resolveContext(ok.value, { userId: 'me', user: {}, deps: { knowledge, news, canUseStock: () => false } })
+  assert.doesNotMatch(denied.text, /財經新聞頁/)
+  assert.equal(calls.length, 1)
+})
+
+test('searchNews 工具：要有股市權限、主題要在清單裡、參數照傳（只查本人的追蹤清單）', async () => {
+  const calls = []
+  const deps = { knowledge, news: { search: async (args) => (calls.push(args), '結果') }, canUseStock: (user) => user.stock }
+  const denied = createToolRunner({ deps, userId: 'me', user: { stock: false } })
+  assert.match(await denied.execute('searchNews', JSON.stringify({ query: '降息' })), /沒有金融股市權限/)
+  const runner = createToolRunner({ deps, userId: 'me', user: { stock: true } })
+  assert.match(await runner.execute('searchNews', JSON.stringify({ query: '降息', theme: 'sports' })), /theme 要是/)
+  assert.equal(await runner.execute('searchNews', JSON.stringify({ query: ' 降息 ', theme: 'rates', region: 'xx', watchedOnly: true })), '結果')
+  assert.deepEqual(calls, [{ userId: 'me', query: '降息', theme: 'rates', region: 'all', watchedOnly: true }])
+  // strict 版：選填的 enum 也收 null
+  const strict = STRICT_TOOL_DEFINITIONS.find((tool) => tool.function.name === 'searchNews').function.parameters.properties
+  assert.ok(strict.theme.enum.includes(null))
+  assert.deepEqual(strict.region.type, ['string', 'null'])
+})
+
+test('標記過濾：開頭就是〔上網查〕＝要上網（之後的字都不送出）；寫在最後的照舊是建議', async () => {
+  const lead = scriptedStream([{ text: ['〔上', '網查〕', '\n其實我知道'] }])
+  let shown = ''
+  const turn = await runAssistantTurn({ stream: lead, model: 'm', messages: [], executeTool: async () => '', onDelta: (text) => (shown += text) })
+  assert.equal(shown, '')
+  assert.equal(turn.needsSearch, true)
+  assert.equal(turn.suggestSearch, false)
+  const tail = scriptedStream([{ text: ['可能過時。\n', '〔上網查〕'] }])
+  shown = ''
+  const late = await runAssistantTurn({ stream: tail, model: 'm', messages: [], executeTool: async () => '', onDelta: (text) => (shown += text) })
+  assert.equal(shown, '可能過時。\n')
+  assert.equal(late.needsSearch, false)
+  assert.equal(late.suggestSearch, true)
+})
+
+test('API：AI 判斷畫面答不了 → 同一個請求自動上網查（扣上網查次數、標 autoSearched、標記不會送出）', async () => {
+  const ctx = await createApp({
+    rounds: [
+      { text: ['〔上網查〕'], usage: { prompt_tokens: 50, completion_tokens: 2, cost: 0.0001 } },
+      { text: ['查到的回答'], annotations: [{ type: 'url_citation', url_citation: { url: 'https://example.org/a', title: '來源 A' } }] },
+    ],
+  })
+  try {
+    const { id } = await newConversation(ctx)
+    const res = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '美股收盤行情如何' } })
+    const deltas = res.data.filter((event) => event.type === 'delta').map((event) => event.text).join('')
+    assert.equal(deltas, '查到的回答')
+    assert.ok(res.data.some((event) => event.type === 'status' && event.label === '畫面上的資料不夠，改上網查'))
+    const done = res.data.at(-1)
+    assert.equal(done.type, 'done')
+    assert.equal(done.message.autoSearched, true)
+    assert.ok(done.message.searchedAt)
+    assert.equal(done.message.suggestSearch, false)
+    assert.equal(done.message.content, '查到的回答')
+    // 第一輪：帶網站工具、告訴它可以要求上網；第二輪：上網搜尋
+    assert.equal(ctx.stream.calls.length, 2)
+    assert.match(ctx.stream.calls[0].messages[0].content.at(-1).text, /整則只寫「〔上網查〕」這一行/)
+    assert.equal(ctx.stream.calls[1].tools[0], WEB_SEARCH_TOOL)
+    assert.match(ctx.stream.calls[1].messages[0].content.at(-1).text, /這一則要上網查/)
+    // 次數：一則＋一次上網查；費用是兩輪加總
+    const kinds = ctx.Usage.rows.map((row) => row.kind).sort()
+    assert.deepEqual(kinds, ['assistant', 'assistantSearch'])
+    assert.equal(done.usage.searchRemaining, LIMITS.dailySearches - 1)
+    // 上網查到的回答不進共用快取
+    assert.equal(ctx.AnswerCache.rows.length, 0)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API：今天的上網查用完 → 不讓 AI 要求上網；它還是寫了標記就給一句說明，不留空白回答', async () => {
+  const ctx = await createApp({ rounds: [{ text: ['〔上網查〕'] }] })
+  try {
+    const { id } = await newConversation(ctx)
+    const user = new mongoose.Types.ObjectId(USERS.member.userId)
+    for (let i = 0; i < LIMITS.dailySearches; i++) await ctx.Usage.create({ user, kind: 'assistantSearch' })
+    const res = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '今天美股收盤如何' } })
+    assert.match(ctx.stream.calls[0].messages[0].content.at(-1).text, /不能上網查/)
+    assert.equal(ctx.stream.calls.length, 1)
+    const done = res.data.at(-1)
+    assert.match(done.message.content, /今天的上網查已經用完/)
+    assert.equal(done.message.autoSearched, false)
+    assert.equal(done.message.searchedAt, null)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API：在財經新聞頁問新聞 → 畫面脈絡帶頁面的新聞，回答提到的附上頁面連結（不是上網查的）', async () => {
+  const news = createNewsLookup({ financeNews: fakeNewsSource() })
+  const ctx = await createApp({ news, stockAccess: true, rounds: [{ text: ['今天的重點：\n- 聯準會主席暗示明年放慢降息步調（鉅亨網）'] }] })
+  try {
+    const { id } = await newConversation(ctx)
+    const res = await ctx.call('POST', `/conversations/${id}/messages`, {
+      body: { content: '今天有什麼大新聞嗎', context: { page: 'market', label: '財經新聞', refs: { news: { region: 'all', theme: null } } } },
+    })
+    const system = ctx.stream.calls[0].messages[0].content.at(-1).text
+    assert.match(system, /### 財經新聞頁/)
+    assert.match(system, /輝達新一代資料中心晶片/)
+    const citations = res.data.find((event) => event.type === 'citations')
+    assert.deepEqual(citations.items, [{ title: NEWS_FIXTURE[0].title, url: 'https://news.example.com/1' }])
+    assert.equal(citations.searchedAt, null)
+    const done = res.data.at(-1)
+    assert.deepEqual(done.message.citations, [{ title: NEWS_FIXTURE[0].title, url: 'https://news.example.com/1' }])
+    assert.equal(done.message.searchedAt, null)
+    // 重新產生沒帶 context：用存下的定位再附一次新聞
+    await ctx.call('POST', `/conversations/${id}/messages`, { body: { regenerateOf: done.message.id } })
+    assert.match(ctx.stream.calls[1].messages[0].content.at(-1).text, /### 財經新聞頁/)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API 回饋：評自己的回答（up／down＋原因＋文字），重送覆蓋；快照含問題、回答、畫面脈絡；列表帶評分；可以收回', async () => {
+  const reading = { question: '工作', spread: { name: '單張' }, cards: [{ card: { nameZh: '戀人' } }], narrationText: '## 結論\n會順利' }
+  const ctx = await createApp({ records: { thoth: async () => reading } })
+  try {
+    const { id } = await newConversation(ctx)
+    const recordId = '64b0000000000000000000aa'
+    const sent = await ctx.call('POST', `/conversations/${id}/messages`, {
+      body: { content: '這筆在講什麼', context: { page: 'thoth-records', label: '托特紀錄「工作」', refs: { record: { kind: 'thoth', id: recordId } } } },
+    })
+    const reply = sent.data.at(-1).message
+    assert.equal(reply.feedback, null)
+    let res = await ctx.call('PUT', `/messages/${reply.id}/feedback`, { body: { rating: 'down', reasons: ['ignoredPage', 'tooLong', 'tooLong'], comment: '  沒講到戀人\u202e  ' } })
+    assert.equal(res.status, 200)
+    assert.deepEqual({ ...res.data.feedback, updatedAt: undefined }, { rating: 'down', reasons: ['ignoredPage', 'tooLong'], comment: '沒講到戀人', updatedAt: undefined })
+    assert.equal(ctx.Feedback.rows.length, 1)
+    const row = ctx.Feedback.rows[0]
+    assert.equal(String(row.user), USERS.member.userId)
+    assert.equal(row.snapshot.question, '這筆在講什麼')
+    assert.equal(row.snapshot.answer, reply.content)
+    assert.equal(row.snapshot.contextLabel, '托特紀錄「工作」')
+    assert.deepEqual(row.snapshot.contextRefs, { record: { kind: 'thoth', id: recordId } })
+    assert.match(row.snapshot.contextDigest, /正在看的托特紀錄/)
+    assert.equal(row.snapshot.model, 'fake/haiku')
+    // 重送覆蓋（不新增）
+    res = await ctx.call('PUT', `/messages/${reply.id}/feedback`, { body: { rating: 'up' } })
+    assert.deepEqual(res.data.feedback.reasons, [])
+    assert.equal(ctx.Feedback.rows.length, 1)
+    assert.equal(ctx.Feedback.rows[0].rating, 'up')
+    const list = await ctx.call('GET', `/conversations/${id}/messages`)
+    assert.equal(list.data.messages.find((message) => message.id === reply.id).feedback, 'up')
+    // 收回
+    assert.deepEqual((await ctx.call('DELETE', `/messages/${reply.id}/feedback`)).data, { deleted: true })
+    assert.equal(ctx.Feedback.rows.length, 0)
+    assert.equal(ctx.Message.rows.find((message) => String(message._id) === reply.id).feedback, null)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API 回饋：格式錯 400；別人的回答、自己的問題、不存在的 404；每人上限 409', async () => {
+  const ctx = await createApp()
+  try {
+    const { id } = await newConversation(ctx)
+    const sent = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '問題' } })
+    const reply = sent.data.at(-1).message
+    const question = sent.data[0].userMessage
+    const put = (messageId, body, user) => ctx.call('PUT', `/messages/${messageId}/feedback`, { body, user })
+    for (const body of [{}, { rating: 'meh' }, { rating: 'up', reasons: ['wrong'] }, { rating: 'down', reasons: ['bad'] }, { rating: 'down', reasons: 'wrong' }, { rating: 'down', comment: 'x'.repeat(501) }, { rating: 'down', comment: 5 }]) {
+      assert.equal((await put(reply.id, body)).status, 400, JSON.stringify(body))
+    }
+    assert.equal((await put(reply.id, { rating: 'up' }, 'other')).status, 404)
+    assert.equal((await put(question.id, { rating: 'up' })).status, 404)
+    assert.equal((await put('zzz', { rating: 'up' })).status, 404)
+    assert.equal((await put('64b0000000000000000000ff', { rating: 'up' })).status, 404)
+    assert.equal((await ctx.call('DELETE', `/messages/${reply.id}/feedback`, { user: 'other' })).status, 404)
+    assert.equal(ctx.Feedback.rows.length, 0)
+    // 每人上限（只擋新增；已經有的那則照樣可以改）
+    const user = new mongoose.Types.ObjectId(USERS.member.userId)
+    for (let i = 0; i < LIMITS.feedbackPerUser; i++) ctx.Feedback.rows.push({ _id: new mongoose.Types.ObjectId(), user, message: new mongoose.Types.ObjectId() })
+    const over = await put(reply.id, { rating: 'up' })
+    assert.equal(over.status, 409)
+    assert.equal(over.data.code, 'FEEDBACK_LIMIT')
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('回饋匯出腳本：參數範圍、不印帳號（只有雜湊）、原因換成中文', () => {
+  const { parseArgs, toRow } = require('../scripts/exportAssistantFeedback')
+  assert.deepEqual(parseArgs([]), { days: 30, rating: null })
+  assert.deepEqual(parseArgs(['7', 'down']), { days: 7, rating: 'down' })
+  assert.deepEqual(parseArgs(['9999', 'x']), { days: 365, rating: null })
+  const row = toRow({ user: new mongoose.Types.ObjectId(USERS.member.userId), rating: 'down', reasons: ['ignoredPage'], comment: '', snapshot: { question: 'q', answer: 'a' }, updatedAt: new Date(0) })
+  assert.deepEqual(row.reasons, ['沒有用畫面上的資料'])
+  assert.equal(row.question, 'q')
+  assert.match(row.who, /^[0-9a-f]{8}$/)
+  assert.ok(!JSON.stringify(row).includes(USERS.member.userId))
 })

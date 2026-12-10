@@ -58,12 +58,29 @@ function toCitations(annotations) {
   return items
 }
 
-// 「〔上網查〕」標記：串流途中先扣住可能是標記開頭的尾巴，確定不是才送出；標記本身拿掉
+// 「〔上網查〕」標記：串流途中先扣住可能是標記開頭的尾巴，確定不是才送出；標記本身拿掉。
+// 回答一開頭就是標記（2026-12-10 自動上網查）：之後的字一律不送出，leading 為 true，路由接著上網查
 function createMarkerFilter(emit, marker = SEARCH_MARKER) {
   let held = ''
   let found = false
+  // 開頭還沒確定是不是標記；確定是標記時 leading = true
+  let start = true
+  let leading = false
   function push(text) {
+    if (leading) return
     held += text
+    if (start) {
+      const head = held.trimStart()
+      if (head.startsWith(marker)) {
+        leading = true
+        found = true
+        held = ''
+        return
+      }
+      // 還可能是標記的開頭（或只有空白）：先扣住
+      if (marker.startsWith(head)) return
+      start = false
+    }
     if (held.includes(marker)) {
       found = true
       held = held.split(marker).join('')
@@ -80,18 +97,24 @@ function createMarkerFilter(emit, marker = SEARCH_MARKER) {
     if (out) emit(out)
   }
   function flush() {
-    if (held) emit(held)
+    if (held && !leading) emit(held)
     held = ''
     return found
   }
-  return { push, flush }
+  return {
+    push,
+    flush,
+    get leading() {
+      return leading
+    },
+  }
 }
 
 /**
  * 跑一則回答。
  * messages：系統訊息＋歷史＋這次的問題（OpenRouter 格式）
  * executeTool(name, args) → 文字；onStatus(label)；onDelta(text)
- * 回傳 { model, usage（各輪加總）, citations, toolsUsed, suggestSearch }
+ * 回傳 { model, usage（各輪加總）, citations, toolsUsed, suggestSearch, needsSearch, truncated }
  */
 async function runAssistantTurn({
   stream,
@@ -194,14 +217,18 @@ async function runAssistantTurn({
       conversation.push({ role: 'tool', tool_call_id: call.id, content })
     }
   }
-  const suggestSearch = filter.flush() && !search
-  // 工具用完還一直要工具、或只回了標記：當成出錯（退還次數），不要存一則空白回答
-  if (!wrote) {
+  const found = filter.flush()
+  // 一開頭就寫標記＝要上網查才答得了（路由決定要不要自動查）；寫在最後的照舊當成建議
+  const needsSearch = !search && filter.leading
+  const suggestSearch = found && !search && !filter.leading
+  // 工具用完還一直要工具、或沒有要求上網卻一個字都沒寫：當成出錯（退還次數），不要存一則空白回答。
+  // 一開頭就寫標記（needsSearch）不算：路由接著上網查，或補一句說明
+  if (!wrote && !needsSearch) {
     const error = new Error('AI 沒有產生回答內容')
     error.usage = usage
     throw error
   }
-  return { model: resultModel, usage, citations: toCitations(annotations), toolsUsed: [...toolsUsed], suggestSearch, truncated }
+  return { model: resultModel, usage, citations: toCitations(annotations), toolsUsed: [...toolsUsed], suggestSearch, needsSearch, truncated }
 }
 
 /** 摘要（D4）：不串流給使用者，收完整段文字。回傳 { text, model, usage } */

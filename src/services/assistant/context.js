@@ -4,6 +4,7 @@
 const { LIMITS } = require('./config')
 const { CHAPTERS } = require('../../models/GuideNote')
 const { buildGuideReadings } = require('../thoth/guideReadings')
+const { NEWS_REGIONS, isNewsTheme } = require('./newsLookup')
 const thothReading = require('../thoth/reading')
 const lenormandReading = require('../lenormand/reading')
 const { cardBySlug: thothCardBySlug } = require('../../data/thoth/cards')
@@ -94,6 +95,11 @@ function parseContext(raw) {
     if (draw.error) dropped.push('draw')
     else refs.draw = draw.value
   }
+  if (present(input.news)) {
+    const news = parseNews(input.news)
+    if (news) refs.news = news
+    else dropped.push('news')
+  }
   return { value: { page, label, refs }, dropped }
 }
 
@@ -106,7 +112,21 @@ function storedRefs(context) {
   if (refs.record) stored.record = { ...refs.record }
   if (refs.stock) stored.stock = { ...refs.stock }
   if (refs.draw?.raw) stored.draw = { ...refs.draw.raw }
+  if (refs.news) stored.news = { ...refs.news }
   return Object.keys(stored).length ? stored : null
+}
+
+// 財經新聞頁（2026-12-10）：{ region, theme, watchedOnly, openedId }，只收白名單的值；格式錯回 null（當成沒附）
+function parseNews(raw) {
+  if (!isPlainObject(raw)) return null
+  const region = raw.region === undefined || raw.region === null ? 'all' : raw.region
+  if (!NEWS_REGIONS.includes(region)) return null
+  const theme = raw.theme === undefined || raw.theme === null || raw.theme === '' ? null : raw.theme
+  if (theme !== null && !isNewsTheme(theme)) return null
+  if (raw.watchedOnly !== undefined && raw.watchedOnly !== null && typeof raw.watchedOnly !== 'boolean') return null
+  const openedId = raw.openedId === undefined || raw.openedId === null || raw.openedId === '' ? null : raw.openedId
+  if (openedId !== null && !isRecordId(openedId)) return null
+  return { region, theme, watchedOnly: raw.watchedOnly === true, openedId }
 }
 
 // 讀回存下的 contextRefs（舊訊息沒有這個欄位＝沒附）。頁面另外存在 contextPage
@@ -279,8 +299,9 @@ function pickNarration(text, { question = '', budget = LIMITS.narrationChars, ti
 // 附了紀錄、剛抽的結果或股票（股價會變）＝牽涉個人或會變的資料，回 null（不共用）
 function cacheScopeOf(context) {
   if (!context) return 'none'
-  const { guide, record, stock, draw } = context.refs || {}
-  if (record || draw || stock) return null
+  const { guide, record, stock, draw, news } = context.refs || {}
+  // 新聞每幾分鐘就變，也不共用
+  if (record || draw || stock || news) return null
   const scope = [context.page || '-']
   if (guide) scope.push(`guide:${guide.chapter}:${guide.section || ''}`)
   return scope.join('|')
@@ -295,7 +316,7 @@ async function resolveContext(context, { userId, user, deps, question = '' }) {
   let record = null
   const scope = [context.page || '-']
   if (context.page) parts.push(`頁面：${PAGE_LABELS[context.page]}`)
-  const { guide, record: recordRef, stock, draw } = context.refs || {}
+  const { guide, record: recordRef, stock, draw, news } = context.refs || {}
 
   if (guide) {
     const number = CHAPTERS.thoth.indexOf(guide.chapter)
@@ -347,8 +368,20 @@ async function resolveContext(context, { userId, user, deps, question = '' }) {
     }
   }
 
+  // 財經新聞頁：和分頁同一份新聞（要有金融股市權限）。另外算上限，不和頁面其他內容搶 contextChars
+  let newsText = ''
+  if (news) {
+    personal = true
+    if (deps.canUseStock?.(user) && deps.news?.overview) {
+      newsText = clip(await Promise.resolve(deps.news.overview({ userId, ...news })).catch((error) => {
+        console.error('小助手讀財經新聞失敗：', error.message)
+        return '財經新聞暫時讀不到。'
+      }), LIMITS.newsContextChars)
+    }
+  }
+
   return {
-    text: [clip(parts.join('\n'), LIMITS.contextChars), narration].filter(Boolean).join('\n'),
+    text: [clip(parts.join('\n'), LIMITS.contextChars), newsText, narration].filter(Boolean).join('\n'),
     label: context.label || '',
     cacheScope: personal ? null : cacheScopeOf(context) ?? scope.join('|'),
     record,
