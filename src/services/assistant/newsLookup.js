@@ -22,7 +22,8 @@ const SEARCH_MAX = 15
 // 要求整個標題會漏掉；但 2026-12-10 抽查真實新聞 132 則，前 14 字相同的有 4 組（「鉅亨速報 - Factset 最新調查：…」
 // 「營收速報 - 2026年12月10日台股…」），這些標題要多比到彼此分得開為止（citeHeads）
 const CITE_PREFIX = 14
-const CITE_MAX = 6
+// 和系統提示「最多列 8 則」一致（2026-12-10 真實 AI 驗證：問 AI／半導體列了 13 則，連結只附得上 6 則）
+const CITE_MAX = 8
 
 // 每則新聞要比對的開頭：預設 14 字；和別則（不同標題）的開頭一樣時，加長到分得開為止
 function citeHeads(items) {
@@ -147,12 +148,16 @@ function createNewsLookup({ financeNews, MarketWatch = null, listDays = 3, listL
     for (const { item, title, head } of citeHeads(await events())) {
       if (!/^https?:\/\//.test(item.url || '')) continue
       // 同一個標題（不同來源轉載）只附一次
-      if (head.length < 8 || seenTitles.has(title) || !text.includes(head)) continue
+      const at = head.length < 8 || seenTitles.has(title) ? -1 : text.indexOf(head)
+      if (at < 0) continue
       seenTitles.add(title)
-      found.push({ title: oneLine(item.title, 200), url: item.url })
-      if (found.length >= CITE_MAX) break
+      found.push({ at, title: oneLine(item.title, 200), url: item.url })
     }
+    // 照回答裡出現的順序（不是新聞列表的順序），超過上限的從後面截掉
     return found
+      .sort((a, b) => a.at - b.at)
+      .slice(0, CITE_MAX)
+      .map(({ title, url }) => ({ title, url }))
   }
 
   return { overview, search, citationsIn }

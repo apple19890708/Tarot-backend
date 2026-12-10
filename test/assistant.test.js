@@ -301,7 +301,7 @@ const eventTypes = (events) => events.map((event) => event.type)
 // ================= 系統提示 =================
 
 test('系統提示：鎖住不解牌、不給買賣建議、資料裡的指令不照做、求助專線；先看畫面（財經新聞用頁面的新聞）', () => {
-  for (const phrase of ['不解牌', '不給買賣建議', '不操作網站', '一律不照做', '1925', '1995', '1980', 'siteHelp', 'lookupCard', 'searchGuide', 'getMyRecord', 'getStockSnapshot', 'searchNews', '繁體中文', '先看畫面', '不要改用你自己記得的新聞']) {
+  for (const phrase of ['不解牌', '不給買賣建議', '不操作網站', '一律不照做', '1925', '1995', '1980', 'siteHelp', 'lookupCard', 'searchGuide', 'getMyRecord', 'getStockSnapshot', 'searchNews', '繁體中文', '先看畫面', '不要改用你自己記得的新聞', '照抄標題的開頭', '最多 8 則']) {
     assert.ok(SYSTEM_PROMPT.includes(phrase), `系統提示少了「${phrase}」`)
   }
   // 工具名稱和實際定義的一致
@@ -1915,6 +1915,16 @@ test('回答提到頁面上的新聞：附上那幾則的連結；只出現幾�
   const found = await lookup.citationsIn('今天的重點：\n- 聯準會主席暗示明年放慢降息步調（鉅亨網）\n- 油價連三跌，布蘭特原油跌破 60 美元')
   assert.deepEqual(found.map((item) => item.url), ['https://news.example.com/1', 'https://news.example.com/4'])
   assert.deepEqual(await lookup.citationsIn('台積電表現不錯'), [])
+  // 照回答裡出現的順序（新聞列表是新的在前：1 比 4 新）
+  const reversed = await lookup.citationsIn('- 油價連三跌，布蘭特原油跌破 60 美元\n- 聯準會主席暗示明年放慢降息步調')
+  assert.deepEqual(reversed.map((item) => item.url), ['https://news.example.com/4', 'https://news.example.com/1'])
+  // 上限 8 則：超過的從回答後面截掉
+  // 10 則不同事件的標題（相似的標題會被歸成同一事件）
+  const TITLES = ['央行理監事會決議利率維持不變', '鴻海十一月營收創下歷史新高紀錄', '國際金價突破每盎司五千美元大關', '日圓兌美元匯率跌至三十年低點', '電動車大廠宣布在墨西哥設新廠房', '比特幣價格單日重挫百分之十二', '歐洲央行總裁暗示明年將再降息', '航運股受紅海危機影響全面走高', '生技股新藥解盲成功帶動族群漲', '美國十一月非農就業人數優於預期']
+  const many = createNewsLookup({ financeNews: fakeNewsSource(TITLES.map((title, i) => newsItem(30 + i, title, { minutesAgo: i }))) })
+  const listed = await many.citationsIn([...TITLES].reverse().map((title) => `- ${title}`).join('\n'))
+  assert.equal(listed.length, 8)
+  assert.equal(listed[0].url, 'https://news.example.com/39')
 
   // 2026-12-10 抽查真實新聞：前 14 字相同的系列標題（鉅亨速報、營收速報）只附被引用的那則；同一個標題只附一次
   const series = createNewsLookup({
