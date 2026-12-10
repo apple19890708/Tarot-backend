@@ -36,7 +36,7 @@ const { buildSystemMessage, buildSummaryMessages } = require('../services/assist
 const { estimateTokens, splitHistory, toChatMessages, conversationState, fallbackSummary } = require('../services/assistant/history')
 const { questionCacheable, answerCacheable, contentVersion, cacheKey } = require('../services/assistant/cachePolicy')
 const { SYSTEM_PROMPT, AUTO_SEARCH_INSTRUCTIONS, NO_SEARCH_INSTRUCTIONS } = require('../services/assistant/prompt')
-const { ASSISTANT_MODEL, ASSISTANT_STRONG_MODEL } = require('../services/assistant/config')
+const { ASSISTANT_MODEL, ASSISTANT_STRONG_MODEL, priceOf } = require('../services/assistant/config')
 const { pickAssistantModel } = require('../services/assistant/routing')
 
 const AI_DENIED = 'AI 小助手需要管理者開通 AI 權限，請聯絡管理者。'
@@ -672,6 +672,9 @@ function createAssistantRouter({
     // 已經跑完的各輪累計用量與這次的 assistant 用量紀錄（S3：中途停止時拿來記費用）
     let roundUsage = null
     let roundModel = null
+    // 這一則挑到的模型（依題型）與「有沒有一輪 AI 沒跑完」：中途停止時估沒跑完那一輪的費用
+    let route = null
+    let roundsUnfinished = 0
     let assistantPending = null
     // 有沒有開始產生（送出標頭、記用量）
     let started = false
@@ -782,12 +785,22 @@ function createAssistantRouter({
         ]
         const messages = messagesFor(search)
         // 依題型挑模型（2026-12-10）：整理、比較、新聞重點用較強的模型，其他用 DeepSeek；自動上網查的第二輪也用同一個
-        const route = pickAssistantModel({ question, context })
+        route = pickAssistantModel({ question, context, newsVisible: canUseStock(req.user) })
+        // 只有成功跑完的那一輪才扣掉：停止時串流會丟錯，那一輪 OpenRouter 已經收費但不回報
+        // 已經中斷才開始的那一輪不會真的送出（fetch 直接失敗），不算
+        const stream = (options) => {
+          const counted = !options.signal?.aborted
+          if (counted) roundsUnfinished += 1
+          return Promise.resolve(ai.stream(options)).then((result) => {
+            if (counted) roundsUnfinished -= 1
+            return result
+          })
+        }
         // 聊天室的累計 token（2-5 的上限）：每則算一次送出的輸入估算，不加總工具來回的每一輪（審查：加總會在 10 則左右就滿）
         promptTokens = messages.reduce((sum, message) => sum + estimateTokens(typeof message.content === 'string' ? message.content : message.content.map((part) => part.text).join('')), 0)
         try {
           turn = await runAssistantTurn({
-          stream: ai.stream,
+          stream,
           messages,
           model: route.model,
           fallback: route.fallback,
@@ -813,7 +826,7 @@ function createAssistantRouter({
               autoSearched = true
               searchPending = quota.record(userId, 'assistantSearch')
               const second = await runAssistantTurn({
-                stream: ai.stream,
+                stream,
                 messages: messagesFor(true),
                 model: route.model,
                 fallback: route.fallback,
@@ -878,8 +891,16 @@ function createAssistantRouter({
     })
 
     if (outcome === 'aborted') {
-      // 中途停止：已經跑完的各輪費用記到這次的用量紀錄（S3；最後沒跑完的那一輪 OpenRouter 不會回報，記不到）
-      if (assistantPending && roundUsage) void quota.report(assistantPending, roundUsage, roundModel)
+      // 中途停止：已經跑完的各輪費用記到這次的用量紀錄（S3）。最後沒跑完的那一輪 OpenRouter 不回報，
+      // 用單價估一個保守的值加上去：輸入＝這次送出的估算，輸出＝已出的字＋推理預算（上限的一半），不超過上限（2026-12-10 審查）
+      let usage = roundUsage
+      if (roundsUnfinished > 0 && route) {
+        const price = priceOf(route.model)
+        const output = Math.min(LIMITS.maxTokens, estimateTokens(partial) + LIMITS.maxTokens / 2)
+        const cost = (promptTokens * price.input + output * price.output) / 1_000_000
+        usage = mergeUsage(usage, { prompt_tokens: promptTokens, completion_tokens: output, cost })
+      }
+      if (assistantPending && usage) void quota.report(assistantPending, usage, roundModel || route?.model || null)
       // 使用者停止（或被同一人的新請求取代）：已產生的部分存成 stopped，次數照算。
       // 重新產生還沒出字就停止：不存空白的那則、也不刪舊回答（審查：否則舊回答永久消失，連按兩次時第二個請求還會 404）
       // 還沒開始產生就斷線（等鎖、存問題期間，N10）：不記次數，問題也刪掉，不存空白回答

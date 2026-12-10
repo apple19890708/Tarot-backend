@@ -61,14 +61,14 @@ function rankByImportance(items, { now = Date.now() } = {}) {
   const scale = Math.max(total, 100)
   const weightOf = (feature) => (GENERIC.has(feature) || counts.get(feature) > commonMax ? 0 : Math.log(scale / counts.get(feature)))
   const times = list.map((item) => Date.parse(item.publishedAt))
+  const codeSets = list.map((item) => new Set(item.codes || []))
 
   function shared(i, j) {
     const [small, large] = features[i].size <= features[j].size ? [features[i], features[j]] : [features[j], features[i]]
     let weight = 0
     for (const feature of small) if (large.has(feature)) weight += weightOf(feature)
     // 兩則都提到同一檔台股（代號）：也算一個少見的詞
-    const codes = new Set(list[i].codes || [])
-    if ((list[j].codes || []).some((code) => codes.has(code))) weight += RELATED_MIN / 2
+    if ((list[j].codes || []).some((code) => codeSets[i].has(code))) weight += RELATED_MIN / 2
     return weight
   }
 

@@ -14,7 +14,7 @@ const { runAssistantTurn, summarize, createMarkerFilter, toCitations, mergeUsage
 const { createToolRunner, TOOL_NAMES, TOOL_DEFINITIONS, STRICT_TOOL_DEFINITIONS } = require('../src/services/assistant/tools')
 const { estimateTokens, splitHistory, conversationState } = require('../src/services/assistant/history')
 const { createAssistantQuota, taipeiMonthRange } = require('../src/services/assistant/quota')
-const { LIMITS, readBudgets, ASSISTANT_MODEL, ASSISTANT_FALLBACK_MODEL, ASSISTANT_PROVIDER, ASSISTANT_STRONG_MODEL } = require('../src/services/assistant/config')
+const { LIMITS, readBudgets, ASSISTANT_MODEL, ASSISTANT_FALLBACK_MODEL, ASSISTANT_PROVIDER, ASSISTANT_STRONG_MODEL, priceOf } = require('../src/services/assistant/config')
 const { createAssistantRouter, decodeCursor, encodeCursor } = require('../src/routes/assistant')
 const { buildRequestBody, FALLBACK_MODEL } = require('../src/services/narrationService')
 const { USER_DATA_MODELS } = require('../src/services/accountDeletion')
@@ -1407,7 +1407,61 @@ test('API：使用者中途停止 → 存成 stopped、照算次數；已跑完�
     assert.match(reply.content, /第一段/)
     const usage = ctx.Usage.rows.filter((row) => row.kind === 'assistant')
     assert.equal(usage.length, 1, '停止的照算次數')
-    assert.equal(usage[0].cost, 0.0007, '已跑完的那一輪費用記進月預算')
+    // 已跑完的那一輪照 OpenRouter 回報；停止時還在跑的第二輪用 DeepSeek 的單價估（2026-12-10 審查）
+    assert.ok(usage[0].cost > 0.0007, '沒跑完的那一輪也估進月預算')
+    assert.ok(usage[0].cost < 0.0007 + 0.001, String(usage[0].cost))
+  } finally {
+    await ctx.close()
+  }
+})
+
+// 停止一則，回傳這次的用量紀錄
+async function stopMidway(ctx, content, waitMs = 100, afterMs = 150) {
+  const { id } = await newConversation(ctx)
+  const controller = new AbortController()
+  const sending = fetch(`${ctx.base}/conversations/${id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-user': 'member' },
+    body: JSON.stringify({ content }),
+    signal: controller.signal,
+  }).then((response) => response.text()).catch(() => null)
+  await new Promise((resolve) => setTimeout(resolve, waitMs))
+  controller.abort()
+  await sending
+  await new Promise((resolve) => setTimeout(resolve, afterMs))
+  return ctx.Usage.rows.filter((row) => row.kind === 'assistant')
+}
+
+test('API：整理型（Haiku）第一輪還沒跑完就停止 → 照 Haiku 單價估一個保守的費用記進月預算，不是 0（2026-12-10 審查）', async () => {
+  const ctx = await createApp({ rounds: [{ text: ['第一段', '第二段', '第三段', '第四段'], wait: 60 }] })
+  try {
+    const usage = await stopMidway(ctx, '幫我整理今天的重點')
+    assert.equal(usage.length, 1)
+    assert.equal(ctx.stream.calls[0].model, ASSISTANT_STRONG_MODEL)
+    // 輸出至少算推理預算（上限的一半）：Haiku 2000 × 0.5／百萬 = 0.001
+    assert.ok(usage[0].cost >= (LIMITS.maxTokens / 2) * priceOf(ASSISTANT_STRONG_MODEL).output / 1_000_000, String(usage[0].cost))
+    assert.ok(usage[0].cost < 0.005, String(usage[0].cost))
+    assert.equal(usage[0].model, ASSISTANT_STRONG_MODEL)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('API：每一輪都跑完才停止（停在工具執行中）→ 不另外估，照 OpenRouter 回報的記；中斷後才開始的那一輪不算', async () => {
+  const market = { getStockCard: async () => (await new Promise((resolve) => setTimeout(resolve, 300)), null) }
+  const ctx = await createApp({
+    market,
+    stockAccess: true,
+    rounds: [
+      { toolCalls: [{ id: 't1', name: 'getStockSnapshot', arguments: '{"code":"2330"}' }], usage: { prompt_tokens: 100, completion_tokens: 20, cost: 0.0004 } },
+      { text: ['回答'] },
+    ],
+  })
+  try {
+    // 工具 300ms 才跑完，等它結束、用量寫入後再看
+    const usage = await stopMidway(ctx, '台積電現在的 KD 怎麼看', 120, 600)
+    assert.equal(usage.length, 1)
+    assert.equal(usage[0].cost, 0.0004)
   } finally {
     await ctx.close()
   }
@@ -1947,6 +2001,24 @@ test('財經新聞頁：畫面脈絡和 searchNews 依重要性排（多家媒�
   // searchNews：預設依重要性、sort=latest 照時間
   assert.match(await lookup.search({ query: '' }), /列出最重要的 8 則（重要的在前）：\n- 聯準會升息1碼/)
   assert.match(await lookup.search({ query: '', sort: 'latest' }), /列出最新的 8 則（新的在前）：\n- 美國運通/)
+  // searchNews 的提示在列表前面（超過上限時截掉的是最後幾行）
+  assert.ok(text.indexOf('用 searchNews') === -1 || text.indexOf('用 searchNews') < text.indexOf('#### 重要的'))
+})
+
+test('財經新聞頁：200 則、標題較長（審查實測會超過舊上限 2000）時，畫面脈絡在上限內、不會被截', async () => {
+  const items = Array.from({ length: 200 }, (_, i) =>
+    // 每則用不同的字（相似的標題會被歸成同一事件），長度 62 字（真實標題 30～80 字）
+    newsItem(1000 + i, Array.from({ length: 62 }, (_, k) => String.fromCharCode(0x4e00 + i * 62 + k)).join(''), {
+      themes: ['ai', 'semi', 'earnings'],
+      minutesAgo: i,
+      source: i % 3 ? 'yahoo-tw' : 'cnyes-intl',
+    }),
+  )
+  const lookup = createNewsLookup({ financeNews: fakeNewsSource(items), now: () => Date.parse('2026-12-10T01:00:00Z') })
+  const text = await lookup.overview({ region: 'all', openedId: items[3].id })
+  assert.ok(text.length <= LIMITS.newsContextChars, `畫面脈絡 ${text.length} 字`)
+  assert.match(text, /其他 \d+ 則用 searchNews/)
+  assert.match(text, /#### 其他最新的 5 則/)
 })
 
 test('searchNews（newsLookup.search）：關鍵詞全部要出現、主題與地區篩選、只看與我追蹤相關；查不到時說查不到', async () => {
@@ -2102,6 +2174,13 @@ test('分流：整理、比較、新聞重點用較強的模型；簡單的功�
   assert.deepEqual(pickAssistantModel({ question: '今天還剩幾次', models }), { tier: 'standard', model: 'cheap', fallback: 'backup' })
   // 兩個設成同一個模型：不分流
   assert.equal(pickAssistantModel({ question: '今天有什麼大新聞嗎', models: { standard: 'same', strong: 'same', fallback: 'backup' } }).tier, 'standard')
+  // 2026-12-10 審查：單獨的「有什麼」、問摘要在哪是功能問答；看不到新聞的帳號送 refs.news 不會換到較強的模型
+  assert.equal(isSynthesisQuestion('這個按鈕有什麼用', newsPage), false)
+  assert.equal(isSynthesisQuestion('摘要在哪裡看'), false)
+  assert.equal(isSynthesisQuestion('幫我摘要這幾則'), true)
+  assert.equal(isSynthesisQuestion('有什麼值得注意的', newsPage), true)
+  assert.equal(isSynthesisQuestion('跟 AI 有關的有哪些', newsPage, false), false)
+  assert.equal(pickAssistantModel({ question: '跟 AI 有關的有哪些', context: newsPage, newsVisible: false, models }).tier, 'standard')
   // 預設值
   assert.equal(pickAssistantModel({ question: '幫我整理' }).model, ASSISTANT_STRONG_MODEL)
   assert.equal(pickAssistantModel({ question: '你好' }).model, ASSISTANT_MODEL)
@@ -2122,6 +2201,10 @@ test('API：整理型的題目整則（含自動上網查的第二輪）都用�
     await ctx.call('POST', `/conversations/${other}/messages`, { body: { content: '小助手一天可以問幾次' } })
     assert.equal(ctx.stream.calls[2].model, ASSISTANT_MODEL)
     assert.equal(ctx.stream.calls[2].fallback, ASSISTANT_FALLBACK_MODEL)
+    // 沒有股市權限（createApp 預設）的帳號在新聞頁問「有哪些」：看不到新聞，不換模型
+    const { id: third } = await newConversation(ctx)
+    await ctx.call('POST', `/conversations/${third}/messages`, { body: { content: '跟 AI 有關的有哪些', context: { page: 'market', refs: { news: { region: 'all' } } } } })
+    assert.equal(ctx.stream.calls[3].model, ASSISTANT_MODEL)
   } finally {
     await ctx.close()
   }

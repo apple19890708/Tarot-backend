@@ -8,6 +8,17 @@ const ASSISTANT_FALLBACK_MODEL = process.env.OPENROUTER_ASSISTANT_FALLBACK_MODEL
 // 整理型題目用的較強模型（2026-12-10 協調，使用者要回答更精確、更有條理）：新聞重點、整理、比較、歸納改用 Haiku 5.5，
 // 每百萬 token 0.10／0.50（DeepSeek 的 5 倍／2.5 倍），它出錯時改用 DeepSeek。哪些題目算整理型見 routing.js
 const ASSISTANT_STRONG_MODEL = process.env.OPENROUTER_ASSISTANT_STRONG_MODEL || 'anthropic/claude-haiku-5.5'
+// 每百萬 token 的單價（美元），只用來估「中途停止時沒跑完那一輪」的費用（OpenRouter 不回報）；
+// 實際花費照 OpenRouter 回報的 cost 記。不在表裡的模型用最貴的那組估（寧可多算，月預算是保險）
+const ASSISTANT_PRICES = Object.freeze({
+  'deepseek/deepseek-v4.1-flash-1017': Object.freeze({ input: 0.02, output: 0.2 }),
+  'anthropic/claude-haiku-5.5': Object.freeze({ input: 0.1, output: 0.5 }),
+})
+function priceOf(model) {
+  if (ASSISTANT_PRICES[model]) return ASSISTANT_PRICES[model]
+  const all = Object.values(ASSISTANT_PRICES)
+  return { input: Math.max(...all.map((price) => price.input)), output: Math.max(...all.map((price) => price.output)) }
+}
 // OpenRouter 的服務商設定（provider routing）：只用不保存、不拿去訓練的服務商，同一個模型有多家時挑最便宜的
 const ASSISTANT_PROVIDER = Object.freeze({ data_collection: 'deny', sort: 'price' })
 
@@ -25,8 +36,9 @@ const LIMITS = Object.freeze({
   // 附上紀錄或手冊案例時，「當時的 AI 解讀」另外放進畫面脈絡的上限（字）。中文約 1 字 1 token，
   // 總共多 3～4k token；DeepSeek 每則多不到 US$0.0001（2026-12-09 協調：使用者附了紀錄，回答要針對紀錄的內容）
   narrationChars: 4000,
-  // 財經新聞頁（2026-12-10）：篩選、各主題則數、最新 15 則（一則約 60 字）。另外算，不和頁面其他內容搶
-  newsContextChars: 2000,
+  // 財經新聞頁（2026-12-10）：篩選、各主題則數、重要的 12 則＋其他最新 5 則（一則約 80～110 字，含熱度）。
+  // 另外算，不和頁面其他內容搶。2000 → 2600：審查實測標題約 50 字時約 2,100 字，最後幾行會被截掉
+  newsContextChars: 2600,
   // getMyRecord 的結果上限（含解讀段落；其他工具照 toolResultChars）
   recordToolChars: 5000,
   summaryChars: 1200,
@@ -74,4 +86,4 @@ function readBudgets(env = process.env) {
   return { site: number(env.ASSISTANT_MONTHLY_BUDGET_USD, 5), user: number(env.ASSISTANT_USER_MONTHLY_BUDGET_USD, 1) }
 }
 
-module.exports = { ASSISTANT_MODEL, ASSISTANT_FALLBACK_MODEL, ASSISTANT_STRONG_MODEL, ASSISTANT_PROVIDER, LIMITS, readBudgets }
+module.exports = { ASSISTANT_MODEL, ASSISTANT_FALLBACK_MODEL, ASSISTANT_STRONG_MODEL, ASSISTANT_PROVIDER, ASSISTANT_PRICES, priceOf, LIMITS, readBudgets }

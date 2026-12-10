@@ -4,7 +4,8 @@
 //     到了就暫停到下個月 1 日 0:00。admin 只受全站預算限制（全站預算是保險，誰都擋）
 //   - 同一個人所有聊天室共用一把鎖，一次只產生一則（先上鎖再檢查次數，見 aiStream.js）
 // 固定答案、共用快取命中的不記用量、不扣次數（D11）。
-// 費用是 AI 完整產生後才寫回的；使用者中途停止的那幾則沒有 cost，月預算會少算一點（每則約 US$0.002，可以接受）。
+// 費用是每一輪 AI 跑完後依 OpenRouter 回報寫回的。使用者中途停止時，沒跑完的那一輪 OpenRouter 不回報，
+// 改用 config.priceOf 的單價估一個保守的值記進去（2026-12-10 審查：整理型改用 Haiku、effort medium 後，一輪最多約 US$0.003）。
 const mongoose = require('mongoose')
 const { createAiUsage, createUserLock } = require('../aiStream')
 const { startOfTaipeiDay, taipeiDate } = require('../clock')

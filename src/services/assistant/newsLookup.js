@@ -140,13 +140,14 @@ function createNewsLookup({ financeNews, MarketWatch = null, listDays = 3, listL
       const important = pickImportant(byImportance(items), IMPORTANT_COUNT)
       const shownIds = new Set(important.map((item) => item.id))
       const latest = items.filter((item) => !shownIds.has(item.id)).slice(0, LATEST_COUNT)
+      // 提示放在列表前面：畫面脈絡超過上限時截掉的是最後幾行，這句不能被截掉（2026-12-10 審查）
+      const rest = items.length - important.length - latest.length
+      if (rest > 0) lines.push(`- 下面列出 ${important.length + latest.length} 則；其他 ${rest} 則用 searchNews 依關鍵詞或主題查。`)
       lines.push(
         `#### 重要的 ${important.length} 則（依幾家媒體在報、相關報導則數、主題熱度與時間排序，重要的在前；同一件事只列一則；標題｜來源｜時間｜主題｜熱度）`,
         ...important.map(line),
       )
       if (latest.length) lines.push(`#### 其他最新的 ${latest.length} 則（新的在前）`, ...latest.map(line))
-      const rest = items.length - important.length - latest.length
-      if (rest > 0) lines.push(`其他 ${rest} 則用 searchNews 依關鍵詞或主題查。`)
     } else {
       lines.push('這個篩選目前沒有新聞。')
     }
