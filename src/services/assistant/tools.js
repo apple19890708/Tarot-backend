@@ -7,7 +7,7 @@ const thothCards = require('../../data/thoth/cards')
 const lenormandCards = require('../../data/lenormand/cards')
 const { squash } = require('./knowledge')
 const { NEWS_THEMES } = require('../../data/newsThemes')
-const { NEWS_REGIONS, isNewsTheme } = require('./newsLookup')
+const { NEWS_REGIONS, NEWS_SORTS, isNewsTheme } = require('./newsLookup')
 
 // OpenRouter（OpenAI 相容）的 function 定義。說明要短：每次請求都會送，算輸入 token
 const TOOL_DEFINITIONS = [
@@ -75,6 +75,7 @@ const TOOL_DEFINITIONS = [
           theme: { type: 'string', enum: NEWS_THEMES.map((theme) => theme.key), description: '主題' },
           region: { type: 'string', enum: NEWS_REGIONS, description: '地區：tw 台灣、intl 國際' },
           watchedOnly: { type: 'boolean', description: '只看和使用者追蹤清單有關的' },
+          sort: { type: 'string', enum: NEWS_SORTS, description: 'important 依重要性（預設，挑重點用）、latest 依時間（問最新消息用）' },
         },
         required: ['query'],
       },
@@ -232,7 +233,7 @@ function createToolRunner({ deps, userId, user, contextRecord = null }) {
     },
 
     // 財經新聞頁的新聞（2026-12-10：回答先看頁面）。和分頁同一份資料，要有金融股市權限
-    async searchNews({ query, theme, region, watchedOnly }) {
+    async searchNews({ query, theme, region, watchedOnly, sort }) {
       if (!deps.canUseStock?.(user)) return '這個帳號沒有金融股市權限，看不到財經新聞頁；可以請管理者開通。'
       if (!deps.news?.search) return '財經新聞暫時無法使用。'
       if (theme !== undefined && theme !== null && theme !== '' && !isNewsTheme(theme)) return `theme 要是 ${NEWS_THEMES.map((item) => item.key).join('、')} 其中之一。`
@@ -242,6 +243,7 @@ function createToolRunner({ deps, userId, user, contextRecord = null }) {
         theme: isNewsTheme(theme) ? theme : null,
         region: NEWS_REGIONS.includes(region) ? region : 'all',
         watchedOnly: watchedOnly === true,
+        sort: NEWS_SORTS.includes(sort) ? sort : 'important',
       })
     },
   }

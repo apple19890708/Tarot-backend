@@ -2,8 +2,8 @@
 // 起因：在財經新聞頁問「今天有什麼大新聞」，前端只送 page: 'market'，AI 看不到頁面上那 187 則新聞，
 // 只能憑自己記得的回答，混進政治新聞還附上別的網站連結。
 // 這裡用和財經新聞分頁同一份資料（最近 3 天、同一事件只算一則、不含觀測站公告的轉貼）：
-//   overview：畫面脈絡（篩選、總數、各主題則數、最新 15 則、正在看的那則）
-//   search：searchNews 工具（關鍵詞、主題、地區、只看與我追蹤相關）
+//   overview：畫面脈絡（篩選、總數、各主題則數、依重要性挑的 12 則、其他最新 5 則、正在看的那則）
+//   search：searchNews 工具（關鍵詞、主題、地區、只看與我追蹤相關；預設依重要性排序）
 //   citationsIn：回答提到的頁面新聞 → 來源連結（不是上網查到的）
 // 新聞列表快取 1 分鐘：同一則回答裡畫面脈絡與工具會讀好幾次
 const { NEWS_THEMES } = require('../../data/newsThemes')
@@ -11,11 +11,15 @@ const { clusterNews, isMopsRepost } = require('../market/financeNews')
 const { watchMatchers } = require('../market/newsDigest')
 const { dateTimeFormat } = require('../../lib/intlFormat')
 const { squash } = require('./knowledge')
+const { rankByImportance, pickImportant } = require('./newsImportance')
 
 const NEWS_REGIONS = ['all', 'tw', 'intl']
 const REGION_LABELS = { all: '全部', tw: '台灣', intl: '國際' }
 const THEME_LABELS = new Map(NEWS_THEMES.map((theme) => [theme.key, theme.label]))
-const LATEST_COUNT = 15
+// 畫面脈絡（2026-12-10 協調：「大新聞」要看重要性，不是只看最新）：依重要性挑 12 則，再補上面沒有的最新 5 則
+const IMPORTANT_COUNT = 12
+const LATEST_COUNT = 5
+const NEWS_SORTS = ['important', 'latest']
 const SEARCH_LIMIT = 8
 const SEARCH_MAX = 15
 // 回答裡出現新聞標題開頭的 14 個字（去掉標點）才算引用那則。AI 常只寫標題的前半（「聯準會主席暗示明年放慢降息步調」），
@@ -53,7 +57,17 @@ const oneLine = (text, max) => {
   return value.length > max ? `${value.slice(0, max)}…` : value
 }
 const themeText = (item) => (item.themes || []).map((key) => THEME_LABELS.get(key)).filter(Boolean).join('、')
-const line = (item) => `- ${oneLine(item.title, 80)}｜${item.sourceLabel || item.source || ''}｜${newsTime(item.publishedAt)}${themeText(item) ? `｜${themeText(item)}` : ''}`
+// 熱度：幾家媒體在報、相關報導幾則（rankByImportance）；只有一則、沒有相關報導的不寫
+function heatText(item) {
+  const parts = []
+  if (item.relatedSources > 1) parts.push(`${item.relatedSources} 家媒體在報`)
+  if (item.related > 0) parts.push(`相關報導 ${item.related} 則`)
+  return parts.join('、')
+}
+const line = (item) =>
+  `- ${oneLine(item.title, 80)}｜${item.sourceLabel || item.source || ''}｜${newsTime(item.publishedAt)}${themeText(item) ? `｜${themeText(item)}` : ''}${heatText(item) ? `｜${heatText(item)}` : ''}`
+// 依重要性排（分數相同時新的在前）；items 本身是新的在前
+const byImportance = (items) => items.map((item, index) => ({ item, index })).sort((a, b) => (b.item.importance || 0) - (a.item.importance || 0) || a.index - b.index).map(({ item }) => item)
 
 /**
  * financeNews：createFinanceNewsSync 的結果（list）；MarketWatch：只看與我追蹤相關時讀追蹤清單
@@ -65,11 +79,17 @@ function createNewsLookup({ financeNews, MarketWatch = null, listDays = 3, listL
   // 同一事件只留一則（群裡最新的），觀測站公告的轉貼不給 AI（多半是小型股的月營收、董事會決議）
   function events() {
     if (!cache || now() - cache.at > ttl) {
-      const promise = Promise.resolve(financeNews.list({ days: listDays, limit: listLimit })).then((items) =>
-        clusterNews((items || []).filter((item) => !isMopsRepost(item)))
+      // 重要性用全部新聞一起算（不是篩選後的），列表仍是新的在前，排序時再看 importance
+      const promise = Promise.resolve(financeNews.list({ days: listDays, limit: listLimit })).then((items) => {
+        const events = clusterNews((items || []).filter((item) => !isMopsRepost(item)))
           .filter((item) => item.clusterId === item.id)
-          .map(({ clusterId, digestTone, digestVersion, ...item }) => item),
-      )
+          .map(({ clusterId, digestTone, digestVersion, ...item }) => item)
+        const scores = new Map(rankByImportance(events, { now: now() }).map((item) => [item.id, item]))
+        return events.map((item) => {
+          const { importance = 0, related = 0, relatedSources = 1, duplicates = [] } = scores.get(item.id) || {}
+          return { ...item, importance, related, relatedSources, duplicates }
+        })
+      })
       cache = { at: now(), promise }
       promise.catch(() => {
         if (cache?.promise === promise) cache = null
@@ -114,8 +134,16 @@ function createNewsLookup({ financeNews, MarketWatch = null, listDays = 3, listL
       if (opened) lines.push('#### 使用者打開的這則新聞', line(opened), `  摘要：${oneLine(opened.summary, 300) || '（沒有摘要）'}`)
     }
     if (items.length) {
-      lines.push(`#### 最新 ${Math.min(LATEST_COUNT, items.length)} 則（新的在前；標題｜來源｜時間｜主題）`, ...items.slice(0, LATEST_COUNT).map(line))
-      if (items.length > LATEST_COUNT) lines.push(`其他 ${items.length - LATEST_COUNT} 則用 searchNews 依關鍵詞或主題查。`)
+      const important = pickImportant(byImportance(items), IMPORTANT_COUNT)
+      const shownIds = new Set(important.map((item) => item.id))
+      const latest = items.filter((item) => !shownIds.has(item.id)).slice(0, LATEST_COUNT)
+      lines.push(
+        `#### 重要的 ${important.length} 則（依幾家媒體在報、相關報導則數、主題熱度與時間排序，重要的在前；同一件事只列一則；標題｜來源｜時間｜主題｜熱度）`,
+        ...important.map(line),
+      )
+      if (latest.length) lines.push(`#### 其他最新的 ${latest.length} 則（新的在前）`, ...latest.map(line))
+      const rest = items.length - important.length - latest.length
+      if (rest > 0) lines.push(`其他 ${rest} 則用 searchNews 依關鍵詞或主題查。`)
     } else {
       lines.push('這個篩選目前沒有新聞。')
     }
@@ -123,7 +151,7 @@ function createNewsLookup({ financeNews, MarketWatch = null, listDays = 3, listL
   }
 
   /** searchNews 工具：關鍵詞（空白分開、全部都要出現在標題或摘要）、主題、地區 */
-  async function search({ userId, query = '', theme = null, region = 'all', watchedOnly = false, limit = SEARCH_LIMIT }) {
+  async function search({ userId, query = '', theme = null, region = 'all', watchedOnly = false, sort = 'important', limit = SEARCH_LIMIT }) {
     const terms = String(query || '')
       .slice(0, 100)
       .split(/\s+/)
@@ -133,8 +161,12 @@ function createNewsLookup({ financeNews, MarketWatch = null, listDays = 3, listL
     let items = await filtered({ userId, region, theme, watchedOnly })
     if (terms.length) items = items.filter((item) => terms.every((term) => squash(`${item.title} ${item.summary || ''}`).includes(term)))
     if (!items.length) return `財經新聞頁最近 ${listDays} 天沒有符合的新聞。`
-    const shown = items.slice(0, Math.min(SEARCH_MAX, Math.max(1, Number.isInteger(limit) ? limit : SEARCH_LIMIT)))
-    const lines = [`財經新聞頁符合的有 ${items.length} 則${items.length > shown.length ? `，列出最新 ${shown.length} 則` : ''}：`]
+    const latest = sort === 'latest'
+    const size = Math.min(SEARCH_MAX, Math.max(1, Number.isInteger(limit) ? limit : SEARCH_LIMIT))
+    // 依重要性時同一件事只列一則（pickImportant），依時間時照原本的順序
+    const shown = latest ? items.slice(0, size) : pickImportant(byImportance(items), size)
+    const order = latest ? '最新' : '最重要'
+    const lines = [`財經新聞頁符合的有 ${items.length} 則${items.length > shown.length ? `，列出${order}的 ${shown.length} 則` : ''}（${latest ? '新的在前' : '重要的在前'}）：`]
     for (const item of shown) lines.push(line(item), `  摘要：${oneLine(item.summary, 120) || '（沒有摘要）'}`)
     return lines.join('\n')
   }
@@ -163,4 +195,4 @@ function createNewsLookup({ financeNews, MarketWatch = null, listDays = 3, listL
   return { overview, search, citationsIn }
 }
 
-module.exports = { createNewsLookup, NEWS_REGIONS, isNewsTheme, newsTime }
+module.exports = { createNewsLookup, NEWS_REGIONS, NEWS_SORTS, isNewsTheme, newsTime }

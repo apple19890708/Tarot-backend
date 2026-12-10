@@ -1900,6 +1900,28 @@ test('財經新聞頁（newsLookup）：和分頁同一份資料，畫面脈絡�
   assert.equal(source.calls.length, 1)
 })
 
+test('財經新聞頁：畫面脈絡和 searchNews 依重要性排（多家媒體在報的在前、附熱度），另附其他最新的幾則；sort=latest 照時間', async () => {
+  // 較舊但兩家媒體都在報的聯準會升息，和 14 則較新、各只有一則的新聞
+  const fresh = ['美國運通導入生成式 AI 旗下旅遊平台', 'FBI警告AI正在重塑網路攻防戰', '比特幣礦企陷危機 幣價恐需回升', '中租深耕泰國37年 目標成亞洲財務公司', '芝加哥期權交易所研擬代幣化', 'Netflix專利戰告捷 法院駁回侵權指控', '歐盟就數位歐元達成政治協議', '馬斯克：SpaceX有望2028年無人登月', '微軟警告AI用人類看不懂的語言溝通', '中東局勢緊張 國際油價走揚', '日本央行總裁談薪資與物價循環', '韓元走弱 首爾股市外資連續賣超', '美光傳人事搬風 台灣高層調整', '金管局總裁談香港利率環境']
+  const items = [
+    ...fresh.map((title, i) => newsItem(60 + i, title, { minutesAgo: 1 + i, source: i % 2 ? 'yahoo-tw' : 'cnyes-intl' })),
+    newsItem(80, '聯準會升息1碼點陣圖估2027年再升2碼', { region: 'intl', themes: ['rates'], minutesAgo: 120, source: 'cnyes-intl' }),
+    newsItem(81, '韓國密切監測聯準會升息對韓金融和外匯市場影響', { region: 'intl', themes: ['rates'], minutesAgo: 110, source: 'yahoo-tw' }),
+  ]
+  const lookup = createNewsLookup({ financeNews: fakeNewsSource(items), now: () => Date.parse('2026-12-10T01:00:00Z') })
+  const text = await lookup.overview({ region: 'all' })
+  const important = text.split('#### 其他最新的')[0]
+  assert.match(important, /#### 重要的 12 則/)
+  // 第一則是聯準會升息，附上熱度
+  assert.match(important, /重要的在前[^\n]*\n- 聯準會升息1碼點陣圖[^\n]*｜2 家媒體在報、相關報導 1 則/)
+  // 擠不進重要 12 則的，放在「其他最新的」
+  assert.match(text, /#### 其他最新的 4 則（新的在前）/)
+  assert.match(text, /共 16 則/)
+  // searchNews：預設依重要性、sort=latest 照時間
+  assert.match(await lookup.search({ query: '' }), /列出最重要的 8 則（重要的在前）：\n- 聯準會升息1碼/)
+  assert.match(await lookup.search({ query: '', sort: 'latest' }), /列出最新的 8 則（新的在前）：\n- 美國運通/)
+})
+
 test('searchNews（newsLookup.search）：關鍵詞全部要出現、主題與地區篩選、只看與我追蹤相關；查不到時說查不到', async () => {
   const watches = [{ user: 'u1', target: { market: 'tw', code: '2330', name: '台積電' } }]
   const lookup = createNewsLookup({ financeNews: fakeNewsSource(), MarketWatch: { find: async ({ user }) => (user === 'u1' ? watches : []) } })
@@ -1970,10 +1992,15 @@ test('searchNews 工具：要有股市權限、主題要在清單裡、參數照
   const runner = createToolRunner({ deps, userId: 'me', user: { stock: true } })
   assert.match(await runner.execute('searchNews', JSON.stringify({ query: '降息', theme: 'sports' })), /theme 要是/)
   assert.equal(await runner.execute('searchNews', JSON.stringify({ query: ' 降息 ', theme: 'rates', region: 'xx', watchedOnly: true })), '結果')
-  assert.deepEqual(calls, [{ userId: 'me', query: '降息', theme: 'rates', region: 'all', watchedOnly: true }])
+  assert.deepEqual(calls, [{ userId: 'me', query: '降息', theme: 'rates', region: 'all', watchedOnly: true, sort: 'important' }])
+  // 排序：latest 照傳，其他值一律當成依重要性
+  await runner.execute('searchNews', JSON.stringify({ query: '', sort: 'latest' }))
+  await runner.execute('searchNews', JSON.stringify({ query: '', sort: 'random' }))
+  assert.deepEqual(calls.slice(1).map((call) => call.sort), ['latest', 'important'])
   // strict 版：選填的 enum 也收 null
   const strict = STRICT_TOOL_DEFINITIONS.find((tool) => tool.function.name === 'searchNews').function.parameters.properties
   assert.ok(strict.theme.enum.includes(null))
+  assert.deepEqual(strict.sort.enum, ['important', 'latest', null])
   assert.deepEqual(strict.region.type, ['string', 'null'])
 })
 
