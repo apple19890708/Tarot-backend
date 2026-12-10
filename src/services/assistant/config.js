@@ -5,6 +5,9 @@
 // 備援：DeepSeek 所有服務商都不能用時才改用 Haiku 5.5（OpenRouter 的 models 清單依序嘗試）。摘要（D4）也用同一組
 const ASSISTANT_MODEL = process.env.OPENROUTER_ASSISTANT_MODEL || 'deepseek/deepseek-v4.1-flash-1017'
 const ASSISTANT_FALLBACK_MODEL = process.env.OPENROUTER_ASSISTANT_FALLBACK_MODEL || 'anthropic/claude-haiku-5.5'
+// 整理型題目用的較強模型（2026-12-10 協調，使用者要回答更精確、更有條理）：新聞重點、整理、比較、歸納改用 Haiku 5.5，
+// 每百萬 token 0.10／0.50（DeepSeek 的 5 倍／2.5 倍），它出錯時改用 DeepSeek。哪些題目算整理型見 routing.js
+const ASSISTANT_STRONG_MODEL = process.env.OPENROUTER_ASSISTANT_STRONG_MODEL || 'anthropic/claude-haiku-5.5'
 // OpenRouter 的服務商設定（provider routing）：只用不保存、不拿去訓練的服務商，同一個模型有多家時挑最便宜的
 const ASSISTANT_PROVIDER = Object.freeze({ data_collection: 'deny', sort: 'price' })
 
@@ -46,11 +49,15 @@ const LIMITS = Object.freeze({
   toolResultChars: 2000,
   // 回答長度與思考量（2-10 第 5 項）。max_tokens 也包含推理：
   //   2026-12-09 排查（S8）：備援 Haiku 的推理至少要 1024，原本 1500 只剩約 470 給回答，容易被截斷 → 放寬到 2500。
-  //   回答長短由系統提示控制，上限只是天花板，實際只算產生的；DeepSeek 多 1000 token 頂多 US$0.0002
-  maxTokens: 2500,
-  // 摘要（D4）：600 字以內的摘要＋推理（S2：原本 800 會被推理吃光、一個字都沒寫出來）
+  //   2026-12-10 effort 從 low 調成 medium（使用者：「effort 也拉高一點」）：推理變多，上限再放寬到 4000。
+  //   OpenRouter 把 medium 換算成推理預算時約是上限的一半（2000），回答仍有約 2000 token，8 則新聞重點約 1000～1300。
+  //   回答長短由系統提示控制，上限只是天花板，實際只算產生的
+  maxTokens: 4000,
+  effort: 'medium',
+  // 摘要（D4）：600 字以內的摘要＋推理（S2：原本 800 會被推理吃光、一個字都沒寫出來）。
+  // 摘要只是壓縮，維持 low：推理少、1500 夠用（和 S2 修正後實測過的設定一樣）
   summaryMaxTokens: 1500,
-  effort: 'low',
+  summaryEffort: 'low',
   // 上網搜尋（2-4、D5）：一次搜尋、最多 3 筆結果
   searchResults: 3,
   // 公開內容的共用答案快取（2-10 第 6 項）
@@ -67,4 +74,4 @@ function readBudgets(env = process.env) {
   return { site: number(env.ASSISTANT_MONTHLY_BUDGET_USD, 5), user: number(env.ASSISTANT_USER_MONTHLY_BUDGET_USD, 1) }
 }
 
-module.exports = { ASSISTANT_MODEL, ASSISTANT_FALLBACK_MODEL, ASSISTANT_PROVIDER, LIMITS, readBudgets }
+module.exports = { ASSISTANT_MODEL, ASSISTANT_FALLBACK_MODEL, ASSISTANT_STRONG_MODEL, ASSISTANT_PROVIDER, LIMITS, readBudgets }

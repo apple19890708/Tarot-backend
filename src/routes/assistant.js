@@ -36,7 +36,8 @@ const { buildSystemMessage, buildSummaryMessages } = require('../services/assist
 const { estimateTokens, splitHistory, toChatMessages, conversationState, fallbackSummary } = require('../services/assistant/history')
 const { questionCacheable, answerCacheable, contentVersion, cacheKey } = require('../services/assistant/cachePolicy')
 const { SYSTEM_PROMPT, AUTO_SEARCH_INSTRUCTIONS, NO_SEARCH_INSTRUCTIONS } = require('../services/assistant/prompt')
-const { ASSISTANT_MODEL } = require('../services/assistant/config')
+const { ASSISTANT_MODEL, ASSISTANT_STRONG_MODEL } = require('../services/assistant/config')
+const { pickAssistantModel } = require('../services/assistant/routing')
 
 const AI_DENIED = 'AI 小助手需要管理者開通 AI 權限，請聯絡管理者。'
 const NOT_FOUND = '找不到這個聊天室，可能已經刪除，請重新整理。'
@@ -152,7 +153,7 @@ function createAssistantRouter({
   const deps = { knowledge, records, findTarotCard, market, news, canUseStock, now }
   // 共用快取的內容版本：提示詞、功能說明、名詞、手冊、模型任何一個改了，舊答案就不再命中（S1）
   // 上網查的說明會改變 AI 判斷「要不要查」，也算進去（2026-12-10）
-  const cacheVersion = contentVersion([SYSTEM_PROMPT, AUTO_SEARCH_INSTRUCTIONS, NO_SEARCH_INSTRUCTIONS, knowledge.version || '', ASSISTANT_MODEL])
+  const cacheVersion = contentVersion([SYSTEM_PROMPT, AUTO_SEARCH_INSTRUCTIONS, NO_SEARCH_INSTRUCTIONS, knowledge.version || '', ASSISTANT_MODEL, ASSISTANT_STRONG_MODEL])
 
   const requireAi = (req, res, next) => (userCanUseAi(req.user) ? next() : res.status(403).json({ message: AI_DENIED }))
 
@@ -780,12 +781,16 @@ function createAssistantRouter({
           { role: 'user', content: question },
         ]
         const messages = messagesFor(search)
+        // 依題型挑模型（2026-12-10）：整理、比較、新聞重點用較強的模型，其他用 DeepSeek；自動上網查的第二輪也用同一個
+        const route = pickAssistantModel({ question, context })
         // 聊天室的累計 token（2-5 的上限）：每則算一次送出的輸入估算，不加總工具來回的每一輪（審查：加總會在 10 則左右就滿）
         promptTokens = messages.reduce((sum, message) => sum + estimateTokens(typeof message.content === 'string' ? message.content : message.content.map((part) => part.text).join('')), 0)
         try {
           turn = await runAssistantTurn({
           stream: ai.stream,
           messages,
+          model: route.model,
+          fallback: route.fallback,
           executeTool: tools.execute,
           search,
           signal,
@@ -810,6 +815,8 @@ function createAssistantRouter({
               const second = await runAssistantTurn({
                 stream: ai.stream,
                 messages: messagesFor(true),
+                model: route.model,
+                fallback: route.fallback,
                 executeTool: tools.execute,
                 search: true,
                 signal,

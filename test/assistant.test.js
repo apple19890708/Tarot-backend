@@ -14,7 +14,7 @@ const { runAssistantTurn, summarize, createMarkerFilter, toCitations, mergeUsage
 const { createToolRunner, TOOL_NAMES, TOOL_DEFINITIONS, STRICT_TOOL_DEFINITIONS } = require('../src/services/assistant/tools')
 const { estimateTokens, splitHistory, conversationState } = require('../src/services/assistant/history')
 const { createAssistantQuota, taipeiMonthRange } = require('../src/services/assistant/quota')
-const { LIMITS, readBudgets, ASSISTANT_MODEL, ASSISTANT_FALLBACK_MODEL, ASSISTANT_PROVIDER } = require('../src/services/assistant/config')
+const { LIMITS, readBudgets, ASSISTANT_MODEL, ASSISTANT_FALLBACK_MODEL, ASSISTANT_PROVIDER, ASSISTANT_STRONG_MODEL } = require('../src/services/assistant/config')
 const { createAssistantRouter, decodeCursor, encodeCursor } = require('../src/routes/assistant')
 const { buildRequestBody, FALLBACK_MODEL } = require('../src/services/narrationService')
 const { USER_DATA_MODELS } = require('../src/services/accountDeletion')
@@ -360,15 +360,19 @@ test('摘要請求：舊摘要與對話都放進去，對話壓成一行', () =>
   assert.match(user.content, /小助手：回答/)
 })
 
-test('模型設定：預設 DeepSeek V4.1 Flash 1017、備援 Haiku 5.5、不保存資料且依價格；max_tokens 2500（含推理）、思考量 low；預算可用環境變數調整', () => {
+test('模型設定：預設 DeepSeek V4.1 Flash 1017、備援 Haiku 5.5、整理型用 Haiku 5.5、不保存資料且依價格；max_tokens 4000（含推理）、思考量 medium、摘要 low；預算可用環境變數調整', () => {
   assert.equal(ASSISTANT_MODEL, process.env.OPENROUTER_ASSISTANT_MODEL || 'deepseek/deepseek-v4.1-flash-1017')
   assert.equal(ASSISTANT_FALLBACK_MODEL, process.env.OPENROUTER_ASSISTANT_FALLBACK_MODEL || 'anthropic/claude-haiku-5.5')
   assert.deepEqual(ASSISTANT_PROVIDER, { data_collection: 'deny', sort: 'price' })
   assert.ok(Object.isFrozen(ASSISTANT_PROVIDER))
-  // S8：推理也算在上限裡，備援 Haiku 的推理至少 1024，1500 只剩約 470 給回答
-  assert.equal(LIMITS.maxTokens, 2500)
+  assert.equal(ASSISTANT_STRONG_MODEL, process.env.OPENROUTER_ASSISTANT_STRONG_MODEL || 'anthropic/claude-haiku-5.5')
+  // S8：推理也算在上限裡。2026-12-10 effort 調成 medium（推理預算約上限的一半），上限 4000 才留得下約 2000 給回答
+  assert.equal(LIMITS.effort, 'medium')
+  assert.equal(LIMITS.maxTokens, 4000)
+  assert.ok(LIMITS.maxTokens - LIMITS.maxTokens / 2 >= 1500)
+  // 摘要維持 low（S2：推理吃光上限就一個字都沒寫出來）
+  assert.equal(LIMITS.summaryEffort, 'low')
   assert.equal(LIMITS.summaryMaxTokens, 1500)
-  assert.equal(LIMITS.effort, 'low')
   assert.deepEqual(readBudgets({}), { site: 5, user: 1 })
   assert.deepEqual(readBudgets({ ASSISTANT_MONTHLY_BUDGET_USD: '12.5', ASSISTANT_USER_MONTHLY_BUDGET_USD: '0' }), { site: 12.5, user: 0 })
   assert.deepEqual(readBudgets({ ASSISTANT_MONTHLY_BUDGET_USD: 'abc', ASSISTANT_USER_MONTHLY_BUDGET_USD: '-1' }), { site: 5, user: 1 })
@@ -663,7 +667,7 @@ test('引用：只收 http(s)、去重、最多 5 筆；用量逐輪相加', () 
   assert.ok(Math.abs(total.cost - 0.003) < 1e-9)
 })
 
-test('工具來回：AI 要工具 → 執行 → 帶結果再問；每輪都帶 strict 工具、預設模型、Haiku 備援、provider、max_tokens 2500', async () => {
+test('工具來回：AI 要工具 → 執行 → 帶結果再問；每輪都帶 strict 工具、預設模型、Haiku 備援、provider、max_tokens 4000、effort medium', async () => {
   _strictRejected.clear()
   const stream = scriptedStream([
     { text: [], toolCalls: [{ id: 'c1', name: 'searchGuide', arguments: '{"query":"今日旬牌"}' }] },
@@ -686,10 +690,10 @@ test('工具來回：AI 要工具 → 執行 → 帶結果再問；每輪都帶 
   assert.equal(stream.calls.length, 2)
   for (const call of stream.calls) {
     assert.equal(call.model, ASSISTANT_MODEL)
-    assert.equal(call.maxTokens, 2500)
+    assert.equal(call.maxTokens, 4000)
     assert.equal(call.fallback, ASSISTANT_FALLBACK_MODEL)
     assert.deepEqual(call.provider, ASSISTANT_PROVIDER)
-    assert.equal(call.effort, 'low')
+    assert.equal(call.effort, 'medium')
     assert.equal(call.tools, STRICT_TOOL_DEFINITIONS)
   }
   const second = stream.calls[1].messages
@@ -752,6 +756,9 @@ test('摘要：用小助手的模型、Haiku 備援與同一組 provider；提�
   assert.equal(stream.calls[0].model, ASSISTANT_MODEL)
   assert.equal(stream.calls[0].fallback, ASSISTANT_FALLBACK_MODEL)
   assert.deepEqual(stream.calls[0].provider, ASSISTANT_PROVIDER)
+  // 回答調成 medium 後，摘要仍是 low、上限 1500（S2：推理吃光上限就一個字都沒寫出來）
+  assert.equal(stream.calls[0].effort, 'low')
+  assert.equal(stream.calls[0].maxTokens, 1500)
   // 推理也算在 800 裡：超過上限時已經寫出的就當摘要，不要每則都重試失敗
   assert.equal(stream.calls[0].allowTruncated, true)
   assert.match(result.text, /摘要/)
@@ -2069,6 +2076,52 @@ test('API：AI 判斷畫面答不了 → 同一個請求自動上網查（扣上
     assert.equal(done.usage.searchRemaining, LIMITS.dailySearches - 1)
     // 上網查到的回答不進共用快取
     assert.equal(ctx.AnswerCache.rows.length, 0)
+  } finally {
+    await ctx.close()
+  }
+})
+
+// ---- 2026-12-10：依題型挑模型 ----
+
+const { isSynthesisQuestion, pickAssistantModel } = require('../src/services/assistant/routing')
+
+test('分流：整理、比較、新聞重點用較強的模型；簡單的功能問答、單一名詞維持 DeepSeek', () => {
+  const newsPage = { page: 'market', refs: { news: { region: 'all', theme: null, watchedOnly: false, openedId: null } } }
+  for (const question of ['今天有什麼大新聞嗎', '最近有什麼重要消息', '幫我整理這幾則', '偉特和托特的差別在哪', '這兩張牌有什麼不同', '總結一下前面說的', '給我懶人包']) {
+    assert.equal(isSynthesisQuestion(question), true, question)
+  }
+  // 在財經新聞頁沒寫「新聞」兩個字也算（2026-12-10 真實驗證的第 2 題）
+  assert.equal(isSynthesisQuestion('跟 AI 或半導體有關的有哪些', newsPage), true)
+  assert.equal(isSynthesisQuestion('跟 AI 或半導體有關的有哪些'), false)
+  // 反例：「比較」當副詞、「分析」是功能名稱、問一則新聞或新聞頁在哪
+  for (const question of ['哪個牌陣比較準', '這張牌比較好還是比較壞', 'AI 深度分析在哪裡', '財經新聞頁在哪裡', '這則新聞是什麼意思', '今天還剩幾次', '元素尊貴是什麼']) {
+    assert.equal(isSynthesisQuestion(question, newsPage), false, question)
+  }
+  const models = { standard: 'cheap', strong: 'strong', fallback: 'backup' }
+  assert.deepEqual(pickAssistantModel({ question: '今天有什麼大新聞嗎', models }), { tier: 'strong', model: 'strong', fallback: 'cheap' })
+  assert.deepEqual(pickAssistantModel({ question: '今天還剩幾次', models }), { tier: 'standard', model: 'cheap', fallback: 'backup' })
+  // 兩個設成同一個模型：不分流
+  assert.equal(pickAssistantModel({ question: '今天有什麼大新聞嗎', models: { standard: 'same', strong: 'same', fallback: 'backup' } }).tier, 'standard')
+  // 預設值
+  assert.equal(pickAssistantModel({ question: '幫我整理' }).model, ASSISTANT_STRONG_MODEL)
+  assert.equal(pickAssistantModel({ question: '你好' }).model, ASSISTANT_MODEL)
+})
+
+test('API：整理型的題目整則（含自動上網查的第二輪）都用較強的模型，出錯改用 DeepSeek；簡單題目用 DeepSeek', async () => {
+  const ctx = await createApp({ rounds: [{ text: ['〔上網查〕'] }, { text: ['整理好的回答'] }, { text: ['簡單的回答'] }] })
+  try {
+    const { id } = await newConversation(ctx)
+    await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '幫我整理美股最近的重點' } })
+    assert.equal(ctx.stream.calls.length, 2)
+    for (const call of ctx.stream.calls) {
+      assert.equal(call.model, ASSISTANT_STRONG_MODEL)
+      assert.equal(call.fallback, ASSISTANT_MODEL)
+      assert.equal(call.effort, 'medium')
+    }
+    const { id: other } = await newConversation(ctx)
+    await ctx.call('POST', `/conversations/${other}/messages`, { body: { content: '小助手一天可以問幾次' } })
+    assert.equal(ctx.stream.calls[2].model, ASSISTANT_MODEL)
+    assert.equal(ctx.stream.calls[2].fallback, ASSISTANT_FALLBACK_MODEL)
   } finally {
     await ctx.close()
   }
