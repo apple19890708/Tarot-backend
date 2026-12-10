@@ -70,7 +70,7 @@ const line = (item) =>
 const byImportance = (items) => items.map((item, index) => ({ item, index })).sort((a, b) => (b.item.importance || 0) - (a.item.importance || 0) || a.index - b.index).map(({ item }) => item)
 
 /**
- * financeNews：createFinanceNewsSync 的結果（list）；MarketWatch：只看與我追蹤相關時讀追蹤清單
+ * financeNews：createFinanceNewsSync 的結果（list、status 的 syncedAt）；MarketWatch：只看與我追蹤相關時讀追蹤清單
  * listDays、listLimit：和財經新聞分頁一樣（routes/financeNews.js 的 LIST_DAYS、LIST_LIMIT）
  */
 function createNewsLookup({ financeNews, MarketWatch = null, listDays = 3, listLimit = 200, now = () => Date.now(), ttl = 60_000 }) {
@@ -125,6 +125,9 @@ function createNewsLookup({ financeNews, MarketWatch = null, listDays = 3, listL
     if (watchedOnly) filters.push('只看與我追蹤相關')
     const lines = ['### 財經新聞頁（使用者正在看的新聞列表）', `- 篩選：${filters.join('、')}`]
     lines.push(`- 最近 ${listDays} 天共 ${items.length} 則（同一事件只算一則）${items.length ? `，最新一則是 ${newsTime(items[0].publishedAt)}` : ''}`)
+    // 資料時間（2026-12-10 協調：新聞重點的回答最後要註明）：網站最後一次抓新聞的時間；這台主機還沒抓過就不寫
+    const syncedAt = financeNews.status?.()?.syncedAt
+    if (syncedAt && newsTime(syncedAt)) lines.push(`- 資料更新：${newsTime(syncedAt)}（網站抓新聞的時間）`)
     const counts = new Map()
     for (const item of items) for (const key of item.themes || []) counts.set(key, (counts.get(key) || 0) + 1)
     const byTheme = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([key, count]) => `${THEME_LABELS.get(key) || key} ${count}`)

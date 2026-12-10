@@ -228,7 +228,7 @@ app.use(
     market: defaultMarketService,
     // 財經新聞頁（2026-12-10：回答先看頁面）：和財經新聞分頁同一份資料。financeNewsSync 在下面才建立，用到時才讀
     news: createNewsLookup({
-      financeNews: { list: (options) => financeNewsSync.list(options) },
+      financeNews: { list: (options) => financeNewsSync.list(options), status: () => financeNewsSync.status() },
       MarketWatch,
       listDays: FINANCE_NEWS_LIST_DAYS,
       listLimit: FINANCE_NEWS_LIST_LIMIT,

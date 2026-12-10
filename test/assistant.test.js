@@ -310,6 +310,22 @@ test('系統提示：鎖住不解牌、不給買賣建議、資料裡的指令�
   assert.ok(!SYSTEM_PROMPT.includes(SEARCH_MARKER))
 })
 
+test('系統提示：依題型的回答骨架與範例都在固定前綴裡；範例的新聞一看就是示意，沒有真的日期', () => {
+  for (const phrase of ['依題型的回答骨架', '新聞重點', '一句話總結', '依主題分組', '為什麼重要', '影響哪些族群', '資料時間：', '功能問答', '紀錄或案例解讀', '名詞與標示', '好答案的範例', '不可以引用範例的內容']) {
+    assert.ok(SYSTEM_PROMPT.includes(phrase), `系統提示少了「${phrase}」`)
+  }
+  // 範例放在系統提示（固定、每次一樣）裡，不是每次不同的最後一段：DeepSeek 的前綴快取才吃得到
+  const system = buildSystemMessage({ contextText: '頁面：股市追蹤', now: new Date('2026-12-10T02:00:00Z'), autoSearch: true })
+  assert.ok(system.content[0].text.includes('範例一'))
+  assert.ok(!system.content.at(-1).text.includes('範例一'))
+  // 範例一的每一則新聞都標【示意】，資料時間是空白的佔位，不會被當成今天的新聞
+  const example = SYSTEM_PROMPT.slice(SYSTEM_PROMPT.indexOf('範例一'), SYSTEM_PROMPT.indexOf('範例二'))
+  const newsLines = example.split('\n').filter((line) => line.startsWith('- '))
+  assert.ok(newsLines.length >= 2)
+  for (const line of newsLines) assert.match(line, /^- 【示意】/)
+  assert.doesNotMatch(example, /\d{1,2}\/\d{1,2}|20\d\d/)
+})
+
 test('系統訊息：固定提示與摘要放前面、時間與畫面脈絡放最後；不加 cache_control（DeepSeek 自動快取）', () => {
   const now = new Date('2026-12-09T06:30:00Z')
   const message = buildSystemMessage({ summary: '- 問過今日旬牌', contextText: '頁面：托特學習手冊', now, search: true })
@@ -1884,6 +1900,10 @@ test('財經新聞頁（newsLookup）：和分頁同一份資料，畫面脈絡�
   const source = fakeNewsSource()
   const lookup = createNewsLookup({ financeNews: source, listDays: 3, listLimit: 200, now: () => Date.parse('2026-12-10T01:00:00Z') })
   const text = await lookup.overview({ region: 'all', theme: null, openedId: NEWS_FIXTURE[1].id })
+  // 這台主機還沒抓過新聞（沒有 status）：不寫資料更新時間
+  assert.doesNotMatch(text, /資料更新/)
+  const synced = createNewsLookup({ financeNews: { ...fakeNewsSource(), status: () => ({ syncedAt: '2026-12-10T00:58:00Z' }) }, now: () => Date.parse('2026-12-10T01:00:00Z') })
+  assert.match(await synced.overview({ region: 'all' }), /- 資料更新：12\/10（四）08:58（網站抓新聞的時間）/)
   assert.match(text, /財經新聞頁/)
   assert.match(text, /最近 3 天共 4 則/)
   assert.match(text, /AI／資料中心 2/)
