@@ -39,6 +39,8 @@ const LIMITS = Object.freeze({
   // 回饋（2026-12-10）：文字最多 500 字；每人最多保留 1000 則（防止灌資料）
   feedbackCommentMax: 500,
   feedbackPerUser: 1000,
+  // 回饋保存天數（最後一次送出起算；刪聊天室、刪帳號時一起刪）
+  feedbackKeepDays: 180,
   // 工具（2-3）：每則回答最多呼叫 4 次，每個結果截到 2,000 字
   toolCalls: 4,
   toolResultChars: 2000,

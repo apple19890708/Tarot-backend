@@ -2138,3 +2138,100 @@ test('回饋匯出腳本：參數範圍、不印帳號（只有雜湊）、原�
   assert.match(row.who, /^[0-9a-f]{8}$/)
   assert.ok(!JSON.stringify(row).includes(USERS.member.userId))
 })
+
+test('API：快取來源的回答也可以按「上網查」（regenerateOf＋search）：真的呼叫 AI 上網、扣上網查、取代那則、不再寫快取', async () => {
+  const ctx = await createApp({ rounds: [{ text: ['手冊裡的說明……'] }, { text: ['網路上的說明'], annotations: [{ type: 'url_citation', url_citation: { url: 'https://example.org/z', title: 'Z' } }] }] })
+  try {
+    const context = { page: 'thoth-guide-chapter', refs: { guide: { chapter: 'zodiac' } } }
+    const a = await newConversation(ctx, 'other')
+    await ctx.call('POST', `/conversations/${a.id}/messages`, { user: 'other', body: { content: '元素尊貴和受阻差在哪？', context } })
+    const b = await newConversation(ctx)
+    const cached = (await ctx.call('POST', `/conversations/${b.id}/messages`, { body: { content: '元素尊貴和受阻差在哪？', context } })).data.at(-1).message
+    assert.equal(cached.source, 'cache')
+    const res = await ctx.call('POST', `/conversations/${b.id}/messages`, { body: { regenerateOf: cached.id, search: true } })
+    const done = res.data.at(-1)
+    assert.equal(done.type, 'done')
+    assert.equal(done.message.content, '網路上的說明')
+    assert.ok(done.message.searchedAt)
+    assert.equal(ctx.stream.calls.length, 2)
+    assert.equal(ctx.stream.calls[1].tools[0], WEB_SEARCH_TOOL)
+    assert.equal(ctx.Message.rows.some((row) => String(row._id) === cached.id), false, '舊的那則被取代')
+    assert.equal(ctx.AnswerCache.rows.length, 1)
+    assert.deepEqual(ctx.Usage.rows.filter((row) => String(row.user) === USERS.member.userId).map((row) => row.kind).sort(), ['assistant', 'assistantSearch'])
+  } finally {
+    await ctx.close()
+  }
+})
+
+// ---- 2026-12-10 api-reviewer 審查後的修正 ----
+
+test('共用快取：上網查次數用完時（AI 不能要求上網、只能憑記憶）的回答不存，免得發給還有次數的人', async () => {
+  const ctx = await createApp({ rounds: [{ text: ['手冊裡的說明……'] }, { text: ['手冊裡的說明……'] }] })
+  try {
+    const context = { page: 'thoth-guide-chapter', refs: { guide: { chapter: 'zodiac' } } }
+    const user = new mongoose.Types.ObjectId(USERS.member.userId)
+    for (let i = 0; i < LIMITS.dailySearches; i++) await ctx.Usage.create({ user, kind: 'assistantSearch' })
+    const a = await newConversation(ctx)
+    await ctx.call('POST', `/conversations/${a.id}/messages`, { body: { content: '元素尊貴和受阻差在哪？', context } })
+    assert.equal(ctx.AnswerCache.rows.length, 0)
+    // 還有次數的人問同一題：照常問 AI，答完才存
+    const b = await newConversation(ctx, 'other')
+    await ctx.call('POST', `/conversations/${b.id}/messages`, { user: 'other', body: { content: '元素尊貴和受阻差在哪？', context } })
+    assert.equal(ctx.stream.calls.length, 2)
+    assert.equal(ctx.AnswerCache.rows.length, 1)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('頁面新聞連結：沒有金融股市權限的帳號不附（和畫面脈絡、searchNews 一樣）', async () => {
+  const news = createNewsLookup({ financeNews: fakeNewsSource() })
+  const ctx = await createApp({ news, stockAccess: false, rounds: [{ text: ['聯準會主席暗示明年放慢降息步調'] }] })
+  try {
+    const { id } = await newConversation(ctx)
+    const res = await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '今天有什麼大新聞嗎', context: { page: 'market', refs: { news: {} } } } })
+    assert.equal(res.data.some((event) => event.type === 'citations'), false)
+    assert.deepEqual(res.data.at(-1).message.citations, [])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('回饋：重送不重查畫面脈絡（快照留第一次的）、有保存期限、濾掉 C1 控制字元；回答被取代後仍收得回；刪聊天室一起刪', async () => {
+  let reads = 0
+  const reading = { question: '工作', spread: { name: '單張' }, cards: [{ card: { nameZh: '戀人' } }], narrationText: '## 結論\n會順利' }
+  const ctx = await createApp({ records: { thoth: async () => (reads++, reading) }, rounds: [{ text: ['第一版'] }, { text: ['第二版'] }] })
+  try {
+    const { id } = await newConversation(ctx)
+    const context = { page: 'thoth-records', label: '托特紀錄', refs: { record: { kind: 'thoth', id: '64b0000000000000000000aa' } } }
+    const first = (await ctx.call('POST', `/conversations/${id}/messages`, { body: { content: '這筆在講什麼', context } })).data.at(-1).message
+    const put = (body) => ctx.call('PUT', `/messages/${first.id}/feedback`, { body })
+    const before = reads
+    const res = await put({ rating: 'down', comment: 'a\u0085b\u009bc' })
+    assert.equal(res.data.feedback.comment, 'abc')
+    assert.equal(reads, before + 1)
+    const row = ctx.Feedback.rows[0]
+    assert.ok(row.expireAt.getTime() - Date.now() > 179 * 86_400_000)
+    await put({ rating: 'up' })
+    assert.equal(reads, before + 1, '重送不重查')
+    assert.equal(ctx.Feedback.rows[0].snapshot.question, '這筆在講什麼')
+    // 重新產生：舊回答被取代，回饋留著，仍然收得回（只能收自己的）
+    await ctx.call('POST', `/conversations/${id}/messages`, { body: { regenerateOf: first.id } })
+    assert.equal(ctx.Message.rows.some((m) => String(m._id) === first.id), false)
+    assert.equal(ctx.Feedback.rows.length, 1)
+    assert.equal((await ctx.call('DELETE', `/messages/${first.id}/feedback`, { user: 'other' })).status, 404)
+    assert.equal(ctx.Feedback.rows.length, 1)
+    assert.deepEqual((await ctx.call('DELETE', `/messages/${first.id}/feedback`)).data, { deleted: true })
+    assert.equal(ctx.Feedback.rows.length, 0)
+    assert.equal((await ctx.call('DELETE', `/messages/${first.id}/feedback`)).status, 404)
+    // 刪聊天室：回饋一起刪
+    const list = await ctx.call('GET', `/conversations/${id}/messages`)
+    const latest = list.data.messages.find((m) => m.role === 'assistant')
+    await ctx.call('PUT', `/messages/${latest.id}/feedback`, { body: { rating: 'up' } })
+    assert.equal(ctx.Feedback.rows.length, 1)
+    await ctx.call('DELETE', `/conversations/${id}`)
+    assert.equal(ctx.Feedback.rows.length, 0)
+  } finally {
+    await ctx.close()
+  }
+})

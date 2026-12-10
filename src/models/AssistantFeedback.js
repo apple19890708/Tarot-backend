@@ -46,6 +46,10 @@ const assistantFeedbackSchema = new mongoose.Schema(
   { timestamps: true },
 )
 
+// 保存期限：最後一次送出後 180 天自動刪除（LIMITS.feedbackKeepDays）
+assistantFeedbackSchema.add({ expireAt: { type: Date, default: null } })
+assistantFeedbackSchema.index({ expireAt: 1 }, { expireAfterSeconds: 0 })
+
 assistantFeedbackSchema.index({ user: 1, message: 1 }, { unique: true })
 // 管理者依時間、評分列出
 assistantFeedbackSchema.index({ updatedAt: -1, _id: -1 })

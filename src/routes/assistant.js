@@ -35,7 +35,7 @@ const { runAssistantTurn, summarize, mergeUsage } = require('../services/assista
 const { buildSystemMessage, buildSummaryMessages } = require('../services/assistant/prompt')
 const { estimateTokens, splitHistory, toChatMessages, conversationState, fallbackSummary } = require('../services/assistant/history')
 const { questionCacheable, answerCacheable, contentVersion, cacheKey } = require('../services/assistant/cachePolicy')
-const { SYSTEM_PROMPT } = require('../services/assistant/prompt')
+const { SYSTEM_PROMPT, AUTO_SEARCH_INSTRUCTIONS, NO_SEARCH_INSTRUCTIONS } = require('../services/assistant/prompt')
 const { ASSISTANT_MODEL } = require('../services/assistant/config')
 
 const AI_DENIED = 'AI 小助手需要管理者開通 AI 權限，請聯絡管理者。'
@@ -46,8 +46,8 @@ const BUSY = '上一則還在回答中，請等它完成，或按停止後再送
 const FULL_MESSAGE = '這個聊天室已經很長了，請開新聊天室並接續。'
 // 標題不收的字元：控制字元與雙向覆寫（N9），和畫面標籤共用 context.js 的 TEXT_STRIP
 const TITLE_STRIP = TEXT_STRIP
-// 問題保留換行與 tab，只拿掉雙向覆寫與其他控制字元
-const CONTENT_STRIP = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+// 問題保留換行與 tab，只拿掉雙向覆寫與其他控制字元（含 C1：\u0085、CSI \u009b，匯出到終端機時會被解讀，2026-12-10 審查）
+const CONTENT_STRIP = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 const PAGE_SIZE = 20
 const MESSAGE_PAGE_SIZE = 30
 // 載入歷史時最多看幾則（還沒併進摘要的）；超過的會在下一次被併進摘要
@@ -151,7 +151,8 @@ function createAssistantRouter({
 
   const deps = { knowledge, records, findTarotCard, market, news, canUseStock, now }
   // 共用快取的內容版本：提示詞、功能說明、名詞、手冊、模型任何一個改了，舊答案就不再命中（S1）
-  const cacheVersion = contentVersion([SYSTEM_PROMPT, knowledge.version || '', ASSISTANT_MODEL])
+  // 上網查的說明會改變 AI 判斷「要不要查」，也算進去（2026-12-10）
+  const cacheVersion = contentVersion([SYSTEM_PROMPT, AUTO_SEARCH_INSTRUCTIONS, NO_SEARCH_INSTRUCTIONS, knowledge.version || '', ASSISTANT_MODEL])
 
   const requireAi = (req, res, next) => (userCanUseAi(req.user) ? next() : res.status(403).json({ message: AI_DENIED }))
 
@@ -336,6 +337,8 @@ function createAssistantRouter({
       const result = await Conversation.deleteOne({ _id: req.params.id, user: userId })
       if (!result?.deletedCount) return res.status(404).json({ message: NOT_FOUND })
       await Message.deleteMany({ conversation: req.params.id, user: userId })
+      // 回饋一起刪：訊息不在了，使用者就沒有按鈕可以收回（2026-12-10 審查）
+      await Feedback.deleteMany({ conversation: req.params.id, user: userId })
       res.json({ deleted: true })
     } catch (error) {
       next(error)
@@ -421,9 +424,11 @@ function createAssistantRouter({
       if (!existing && (await Feedback.countDocuments({ user: userId })) >= LIMITS.feedbackPerUser) {
         return res.status(409).json({ code: 'FEEDBACK_LIMIT', message: `每人最多保留 ${LIMITS.feedbackPerUser} 則回饋。` })
       }
+      // 快照只在第一次建（重送只改評分與原因，不再重查畫面脈絡）；每次送出都延長保存期限
       const update = {
-        $set: { conversation: reply.conversation, rating: parsed.rating, reasons: parsed.reasons, comment: parsed.comment, snapshot: await feedbackSnapshot(reply, userId, req.user) },
+        $set: { conversation: reply.conversation, rating: parsed.rating, reasons: parsed.reasons, comment: parsed.comment, expireAt: new Date(now().getTime() + LIMITS.feedbackKeepDays * 86_400_000) },
       }
+      if (!existing) update.$setOnInsert = { snapshot: await feedbackSnapshot(reply, userId, req.user) }
       const filter = { user: userId, message: reply._id }
       let saved
       try {
@@ -444,10 +449,12 @@ function createAssistantRouter({
     try {
       if (!ensureDatabase(res)) return
       const userId = req.auth.userId
+      if (!isRecordId(req.params.id)) return res.status(404).json({ message: MESSAGE_NOT_FOUND })
+      // 回答已經被重新產生取代、不在了，也收得回自己的回饋（只刪本人的）
+      const result = await Feedback.deleteOne({ user: userId, message: req.params.id })
       const reply = await findOwnReply(req.params.id, userId)
-      if (!reply) return res.status(404).json({ message: MESSAGE_NOT_FOUND })
-      await Feedback.deleteOne({ user: userId, message: reply._id })
-      await Message.updateOne({ _id: reply._id, user: userId }, { $set: { feedback: null } })
+      if (!reply && !result?.deletedCount) return res.status(404).json({ message: MESSAGE_NOT_FOUND })
+      if (reply) await Message.updateOne({ _id: reply._id, user: userId }, { $set: { feedback: null } })
       res.json({ deleted: true })
     } catch (error) {
       next(error)
@@ -828,7 +835,7 @@ function createAssistantRouter({
             }
           }
           // 回答提到財經新聞頁的新聞：附上那幾則的連結（頁面上的資料，不是上網查到的）
-          if ((context?.refs?.news || turn.toolsUsed.includes('searchNews')) && deps.news?.citationsIn && partial.trim()) {
+          if ((context?.refs?.news || turn.toolsUsed.includes('searchNews')) && canUseStock(req.user) && deps.news?.citationsIn && partial.trim()) {
             const fromPage = await Promise.resolve(deps.news.citationsIn(partial)).catch(() => [])
             const seen = new Set(turn.citations.map((item) => item.url))
             turn = { ...turn, citations: [...turn.citations, ...fromPage.filter((item) => item.url.length <= 500 && !seen.has(item.url))] }
@@ -845,7 +852,9 @@ function createAssistantRouter({
         const saved = await saveReply({ status: 'complete', content: text })
         // 只用公開工具、沒有建議上網查的回答才放進共用快取
         // 答案裡有日期、當下的時間詞或星空主題的也不存（S1）
-        if (saved?.reply && key && !history.length && !searchedAt && !turn.suggestSearch && !turn.truncated && answerCacheable(saved.reply.content) && turn.toolsUsed.every((name) => PUBLIC_TOOLS.has(name))) {
+        // 要是「可以上網查、AI 自己判斷不用查」的回答（autoSearch）：次數用完時 AI 不能要求上網，
+        // 只能憑記憶回答，這種不能發給還有次數的人（2026-12-10 審查）
+        if (saved?.reply && key && !history.length && autoSearch && !searchedAt && !turn.needsSearch && !turn.suggestSearch && !turn.truncated && answerCacheable(saved.reply.content) && turn.toolsUsed.every((name) => PUBLIC_TOOLS.has(name))) {
           const expireAt = new Date(now().getTime() + LIMITS.cacheDays * 86_400_000)
           void Promise.resolve(
             AnswerCache.updateOne({ key }, { $setOnInsert: { key, answer: saved.reply.content, tools: turn.toolsUsed, expireAt } }, { upsert: true }),
