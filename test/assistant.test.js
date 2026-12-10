@@ -311,7 +311,7 @@ test('系統提示：鎖住不解牌、不給買賣建議、資料裡的指令�
 })
 
 test('系統提示：依題型的回答骨架與範例都在固定前綴裡；範例的新聞一看就是示意，沒有真的日期', () => {
-  for (const phrase of ['依題型的回答骨架', '新聞重點', '一句話總結', '依主題分組', '為什麼重要', '影響哪些族群', '資料時間：', '功能問答', '紀錄或案例解讀', '名詞與標示', '好答案的範例', '不可以引用範例的內容']) {
+  for (const phrase of ['依題型的回答骨架', '英文標題照抄開頭後，用括號附一句中文意思', '新聞重點', '一句話總結', '依主題分組', '為什麼重要', '影響哪些族群', '資料時間：', '功能問答', '紀錄或案例解讀', '名詞與標示', '好答案的範例', '不可以引用範例的內容']) {
     assert.ok(SYSTEM_PROMPT.includes(phrase), `系統提示少了「${phrase}」`)
   }
   // 範例放在系統提示（固定、每次一樣）裡，不是每次不同的最後一段：DeepSeek 的前綴快取才吃得到
@@ -360,15 +360,16 @@ test('摘要請求：舊摘要與對話都放進去，對話壓成一行', () =>
   assert.match(user.content, /小助手：回答/)
 })
 
-test('模型設定：預設 DeepSeek V4.1 Flash 1017、備援 Haiku 5.5、整理型用 Haiku 5.5、不保存資料且依價格；max_tokens 4000（含推理）、思考量 medium、摘要 low；預算可用環境變數調整', () => {
+test('模型設定：預設 DeepSeek V4.1 Flash 1017、備援 Haiku 5.5、整理型用 Haiku 5.5、不保存資料且依價格；max_tokens 5000（含推理）、思考量 medium、摘要 low；預算可用環境變數調整', () => {
   assert.equal(ASSISTANT_MODEL, process.env.OPENROUTER_ASSISTANT_MODEL || 'deepseek/deepseek-v4.1-flash-1017')
   assert.equal(ASSISTANT_FALLBACK_MODEL, process.env.OPENROUTER_ASSISTANT_FALLBACK_MODEL || 'anthropic/claude-haiku-5.5')
   assert.deepEqual(ASSISTANT_PROVIDER, { data_collection: 'deny', sort: 'price' })
   assert.ok(Object.isFrozen(ASSISTANT_PROVIDER))
   assert.equal(ASSISTANT_STRONG_MODEL, process.env.OPENROUTER_ASSISTANT_STRONG_MODEL || 'anthropic/claude-haiku-5.5')
-  // S8：推理也算在上限裡。2026-12-10 effort 調成 medium（推理預算約上限的一半），上限 4000 才留得下約 2000 給回答
+  // S8：推理也算在上限裡。2026-12-10 effort 調成 medium；真實驗證 Haiku 列 8 則新聞推理 2,602、輸出共 3,432，上限放寬到 5000
   assert.equal(LIMITS.effort, 'medium')
-  assert.equal(LIMITS.maxTokens, 4000)
+  assert.equal(LIMITS.maxTokens, 5000)
+  assert.ok(LIMITS.maxTokens - 3432 >= 1500)
   assert.ok(LIMITS.maxTokens - LIMITS.maxTokens / 2 >= 1500)
   // 摘要維持 low（S2：推理吃光上限就一個字都沒寫出來）
   assert.equal(LIMITS.summaryEffort, 'low')
@@ -667,7 +668,7 @@ test('引用：只收 http(s)、去重、最多 5 筆；用量逐輪相加', () 
   assert.ok(Math.abs(total.cost - 0.003) < 1e-9)
 })
 
-test('工具來回：AI 要工具 → 執行 → 帶結果再問；每輪都帶 strict 工具、預設模型、Haiku 備援、provider、max_tokens 4000、effort medium', async () => {
+test('工具來回：AI 要工具 → 執行 → 帶結果再問；每輪都帶 strict 工具、預設模型、Haiku 備援、provider、max_tokens 5000、effort medium', async () => {
   _strictRejected.clear()
   const stream = scriptedStream([
     { text: [], toolCalls: [{ id: 'c1', name: 'searchGuide', arguments: '{"query":"今日旬牌"}' }] },
@@ -690,7 +691,7 @@ test('工具來回：AI 要工具 → 執行 → 帶結果再問；每輪都帶 
   assert.equal(stream.calls.length, 2)
   for (const call of stream.calls) {
     assert.equal(call.model, ASSISTANT_MODEL)
-    assert.equal(call.maxTokens, 4000)
+    assert.equal(call.maxTokens, 5000)
     assert.equal(call.fallback, ASSISTANT_FALLBACK_MODEL)
     assert.deepEqual(call.provider, ASSISTANT_PROVIDER)
     assert.equal(call.effort, 'medium')

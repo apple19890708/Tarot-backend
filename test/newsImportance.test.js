@@ -70,6 +70,27 @@ test('只共有一個公司名不算同一件事（台積電填息 vs 台積電�
   assert.equal(byTitle(same, '秒填息大秀').relatedSources, 2)
 })
 
+test('只共有一個詞組（網路攻擊／網路攻防、壓力升溫）不算同一件事；英文的人名算得上（2026-12-10 真實 AI 驗證）', () => {
+  // 和真實資料一樣約 130 則（新聞少時一個詞的權重比較低，湊不到門檻，測不出這條規則）；每則用不同的字
+  const bulk = Array.from({ length: 112 }, (_, i) => item(Array.from({ length: 12 }, (_, k) => String.fromCharCode(0x5000 + i * 12 + k)).join(''), { hoursAgo: 0.2 }))
+  const ranked = rankByImportance(
+    [
+      ...filler(),
+      ...bulk,
+      item('全球農機巨頭愛科遭網路攻擊 精準農業業務受創恐衝擊第四季財報', { source: 'yahoo-tw' }),
+      item('從數周縮短至數小時 FBI警告AI正在重塑網路攻防戰', { source: 'cnyes-intl' }),
+      item('日銀若不夠鷹派恐加劇日圓貶值壓力，匯市干預風險升溫', { source: 'yahoo-tw' }),
+      item('新債王示警信用惡化！Fed暗示續升息 企業再融資壓力升溫', { source: 'cnyes-intl' }),
+      item('Nvidia’s Jensen Huang forfeited up to $189 million when he resigned', { source: 'cnbc' }),
+      item('Jensen Huang’s Nvidia pay is now just $1 — while his fellow executives get big bonuses', { source: 'marketwatch' }),
+    ],
+    { now: NOW },
+  )
+  assert.equal(byTitle(ranked, '愛科').related, 0)
+  assert.equal(byTitle(ranked, '日銀若不夠鷹派').related, 0)
+  assert.equal(byTitle(ranked, 'forfeited').relatedSources, 2)
+})
+
 test('行情與財報的套語（營收創新高、一度漲逾）不算同一件事', () => {
   const ranked = rankByImportance(
     [

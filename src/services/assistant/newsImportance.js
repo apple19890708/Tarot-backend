@@ -13,6 +13,9 @@ const { featuresOf } = require('../market/financeNews')
 
 // 兩則共有的少見用字加權 ≥ 8 才算相關報導（真實資料抽查的門檻，見上方說明）
 const RELATED_MIN = 8
+// 而且共有的少見用字至少 3 個（中文兩字一組、英文單字）：2026-12-10 真實 AI 驗證時（約 130 則），
+// 「網路攻擊／網路攻防」「壓力升溫」只靠一個三、四字的詞組（2 個用字）就湊到門檻，把不同的事當成相關報導排到前面
+const RELATED_UNITS = 3
 // 加權 ≥ 14 算同一件事的重複報導：挑重要新聞時只留一則，其他算進「相關報導」
 const DUPLICATE_MIN = 14
 // 出現在超過 5% 新聞的用字不算（太常見，不代表同一件事）
@@ -66,7 +69,15 @@ function rankByImportance(items, { now = Date.now() } = {}) {
   function shared(i, j) {
     const [small, large] = features[i].size <= features[j].size ? [features[i], features[j]] : [features[j], features[i]]
     let weight = 0
-    for (const feature of small) if (large.has(feature)) weight += weightOf(feature)
+    let units = 0
+    for (const feature of small) {
+      if (!large.has(feature)) continue
+      const value = weightOf(feature)
+      if (!value) continue
+      weight += value
+      units += 1
+    }
+    if (units < RELATED_UNITS) return 0
     // 兩則都提到同一檔台股（代號）：也算一個少見的詞
     if ((list[j].codes || []).some((code) => codeSets[i].has(code))) weight += RELATED_MIN / 2
     return weight
