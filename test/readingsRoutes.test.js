@@ -717,3 +717,38 @@ test('補存同一篇解讀時保留回饋；換成新的一篇就清掉', async
     assert.strictEqual(record.narration.feedback, undefined)
   })
 })
+
+// ---- 2026-12-11：追問的補充牌可以手動指定（method 標示補充牌怎麼來的）----
+
+test('追問的 method：保存、更新都存進紀錄；不認得的值不存；舊版前端沒帶時沿用紀錄原本的；單筆回顧帶回 method', async () => {
+  const manual = [{ ...FOLLOW_UPS[0], method: 'manual' }]
+  const Reading = makeFakeReading()
+  await withServer(makeApp({ Reading }), async (base) => {
+    const post = (followUps) =>
+      fetch(`${base}/api/readings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: '他會下台嗎', cards: RECORD_CARDS, followUps }) })
+    assert.strictEqual((await post(manual)).status, 201)
+    assert.strictEqual((await post([{ ...FOLLOW_UPS[0], method: 'hacked' }])).status, 201)
+  })
+  assert.strictEqual(Reading.calls.create[0].followUps[0].method, 'manual')
+  assert.strictEqual(Reading.calls.create[1].followUps[0].method, undefined)
+
+  const record = makeRecord({ save: async () => {} })
+  await withServer(makeApp({ Reading: makeFakeReading({ records: [record] }) }), async (base) => {
+    assert.strictEqual((await putFollowUps(base, RECORD_ID, { followUps: manual })).status, 200)
+    assert.strictEqual(record.followUps[0].method, 'manual')
+    // 舊版前端同步同一組追問、沒帶 method：保留 manual
+    assert.strictEqual((await putFollowUps(base, RECORD_ID, {})).status, 200)
+    assert.strictEqual(record.followUps[0].method, 'manual')
+    // 同一位置換成別的追問：是新的一則，不沿用
+    assert.strictEqual((await putFollowUps(base, RECORD_ID, { followUps: [{ question: '換一個問題', cards: [{ id: CARD_E, orientation: 'upright' }], method: 'random' }] })).status, 200)
+    assert.strictEqual(record.followUps[0].method, 'random')
+  })
+
+  const restored = await restoreForTest(
+    makeRecord({ followUps: [{ question: '問', cards: [{ cardId: CARD_D, orientation: 'reversed' }], method: 'manual', createdAt: new Date('2026-12-11T00:00:00Z') }] }),
+  )
+  assert.strictEqual(restored.followUps[0].method, 'manual')
+  // 舊紀錄沒有 method：null
+  const old = await restoreForTest(makeRecord({ followUps: [{ question: '問', cards: [{ cardId: CARD_D, orientation: 'reversed' }], createdAt: new Date('2026-11-01T00:00:00Z') }] }))
+  assert.strictEqual(old.followUps[0].method, null)
+})

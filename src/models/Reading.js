@@ -80,6 +80,8 @@ const readingSchema = new mongoose.Schema(
           {
             question: { type: String, required: true, maxlength: 200 },
             cards: { type: [readingCardSchema], required: true },
+            // 補充牌怎麼來的：random／picked（扇形牌堆自己抽）／manual（手動指定已抽好的牌），2026-12-11 起；舊紀錄沒有
+            method: { type: String, enum: ['random', 'picked', 'manual'], default: undefined },
             createdAt: { type: Date, default: Date.now },
           },
           { _id: false },

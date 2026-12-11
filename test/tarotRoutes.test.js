@@ -312,3 +312,79 @@ test('訪客限速（v29 項目 4）：抽牌、手動、追問抽牌、隨機�
     for (let i = 0; i < 4; i += 1) assert.equal((await fetch(`${base}/api/readings/draw`, post({ spreadKey: 'timeline' }))).status, 200)
   })
 })
+
+// ---- 2026-12-11：追問手動選牌（用實體牌抽好、直接指定牌與正逆位）----
+const CARD_D = '64b000000000000000000004'
+const CARD_E = '64b000000000000000000005'
+const CARD_F = '64b000000000000000000006'
+
+test('追問手動選牌：picks＋method manual 照指定的牌與正逆位回傳並標 manual；沒說手動是 picked、隨機抽是 random', async () => {
+  await withServer(build().app, async (base) => {
+    const draw = async (body) => {
+      const response = await fetch(`${base}/api/readings/follow-up/draw`, post({ cards: DRAWN, question: '接下來要注意什麼', ...body }))
+      return { status: response.status, data: await response.json() }
+    }
+    const manual = await draw({ picks: [{ id: CARD_E, orientation: 'reversed' }, { id: CARD_D, orientation: 'upright' }], method: 'manual' })
+    assert.equal(manual.status, 200)
+    assert.equal(manual.data.method, 'manual')
+    assert.deepEqual(manual.data.cards.map((entry) => [entry.card.id, entry.orientation]), [[CARD_E, 'reversed'], [CARD_D, 'upright']])
+    assert.equal((await draw({ picks: [{ id: CARD_D, orientation: 'upright' }] })).data.method, 'picked')
+    assert.equal((await draw({ picks: [{ id: CARD_D, orientation: 'upright' }], method: 'whatever' })).data.method, 'picked')
+    const random = await draw({ count: 2, method: 'manual' })
+    assert.equal(random.data.method, 'random')
+    assert.equal(random.data.cards.length, 2)
+  })
+})
+
+test('追問手動選牌的檢查：和原牌陣、前幾次的補充牌重複、自己重複、超過 3 張、格式錯、已經追問 3 次，都回 400', async () => {
+  await withServer(build().app, async (base) => {
+    const draw = async (body) => {
+      const response = await fetch(`${base}/api/readings/follow-up/draw`, post({ cards: DRAWN, question: '再問', method: 'manual', ...body }))
+      return { status: response.status, message: (await response.json()).message }
+    }
+    const one = (id, orientation = 'upright') => ({ id, orientation })
+    const previous = [{ question: '第一次', cards: [one(CARD_D)], method: 'manual' }]
+    assert.deepEqual(await draw({ picks: [one(CARD_A)] }), { status: 400, message: '補充牌不可以和已經抽出的牌重複。' })
+    // 大寫 id 不能繞過重複檢查（2026-11-13 審查修過的回歸點）
+    assert.deepEqual(await draw({ picks: [one(CARD_A.toUpperCase())] }), { status: 400, message: '補充牌不可以和已經抽出的牌重複。' })
+    assert.deepEqual(await draw({ followUps: previous, picks: [one(CARD_D.toUpperCase())] }), { status: 400, message: '補充牌不可以和已經抽出的牌重複。' })
+    assert.deepEqual(await draw({ followUps: previous, picks: [one(CARD_D, 'reversed')] }), { status: 400, message: '補充牌不可以和已經抽出的牌重複。' })
+    assert.deepEqual(await draw({ picks: [one(CARD_E), one(CARD_E, 'reversed')] }), { status: 400, message: '補充牌不可以和已經抽出的牌重複。' })
+    assert.deepEqual(await draw({ picks: [one(CARD_D), one(CARD_E), one(CARD_F), one('64b000000000000000000007')] }), { status: 400, message: '每次追問抽 1 到 3 張牌。' })
+    assert.deepEqual(await draw({ picks: [] }), { status: 400, message: '每次追問抽 1 到 3 張牌。' })
+    assert.deepEqual(await draw({ picks: [{ id: CARD_D, orientation: 'sideways' }] }), { status: 400, message: '補充牌的資料格式不正確。' })
+    assert.deepEqual(await draw({ picks: [{ id: 'not-an-id', orientation: 'upright' }] }), { status: 400, message: '補充牌的資料格式不正確。' })
+    const three = [CARD_D, CARD_E, CARD_F].map((id, index) => ({ question: `第${index + 1}次`, cards: [one(id)] }))
+    assert.deepEqual(await draw({ followUps: three, picks: [one('64b000000000000000000007')] }), { status: 400, message: '追問最多 3 次。' })
+    // 前幾次是手動的也照樣算進「不能重複」，不是手動的那一次也一樣
+    assert.equal((await draw({ followUps: previous, picks: [one(CARD_E)] })).status, 200)
+  })
+})
+
+test('追問手動選牌的 AI 延伸回答：和其他補牌方式一樣扣 followUp 次數、一樣把補充牌交給 AI', async () => {
+  const ai = fakeAi()
+  const { app, Usage } = build({ ai })
+  await withServer(app, async (base) => {
+    const followUps = [{ question: '接下來要注意什麼', cards: [{ id: CARD_D, orientation: 'reversed' }], method: 'manual' }]
+    const list = await events(await fetch(`${base}/api/readings/follow-up/narrate`, post({ ...BODY, followUps })))
+    assert.equal(list.at(-1).type, 'done')
+  })
+  assert.equal(ai.calls.followUp.length, 1)
+  const round = ai.calls.followUp[0].context
+  assert.ok(JSON.stringify(round).includes('接下來要注意什麼'))
+  // method 只是紀錄上的標示，不交給 AI
+  assert.ok(!JSON.stringify(round).includes('manual'))
+  assert.equal(Usage.rows.filter((row) => row.kind === 'followUp').length, 1)
+})
+
+test('追問手動選牌：AI 延伸回答寫完存回紀錄時，method 一起存', async () => {
+  const record = fakeRecord()
+  await withServer(build({ ai: fakeAi(), record }).app, async (base) => {
+    const followUps = [{ question: '接下來要注意什麼', cards: [{ id: CARD_D, orientation: 'reversed' }], method: 'manual' }]
+    const list = await events(await fetch(`${base}/api/readings/follow-up/narrate`, post({ ...BODY, followUps, readingId: RECORD_ID })))
+    assert.equal(list.at(-1).type, 'done')
+  })
+  assert.equal(record.followUps.length, 1)
+  assert.equal(record.followUps[0].method, 'manual')
+  assert.ok(record.saved >= 1)
+})

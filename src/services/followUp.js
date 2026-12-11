@@ -10,6 +10,10 @@ const FOLLOW_UP_MAX_ROUNDS = 3
 const FOLLOW_UP_MAX_CARDS = 3
 const FOLLOW_UP_QUESTION_MAX = 200
 const ORIENTATIONS = ['upright', 'reversed']
+// 補充牌怎麼來的（2026-12-11 加手動選牌）：random＝後端隨機抽；picked＝使用者在扇形牌堆自己抽；
+// manual＝使用者用實體牌抽好、直接指定牌與正逆位。只是紀錄上的標示，次數、計費、AI 解讀都一樣
+const FOLLOW_UP_METHODS = ['random', 'picked', 'manual']
+const methodOf = (raw) => (FOLLOW_UP_METHODS.includes(raw) ? raw : null)
 // 牌 id 只收 24 位十六進位字串。mongoose.isValidObjectId 連物件、12 字元字串都放行，
 // 大寫的 id 也會繞過「不可重複」的比對（api-reviewer 2026-11-13）
 const CARD_ID = /^[0-9a-f]{24}$/i
@@ -25,9 +29,9 @@ function validateFollowUpQuestion(raw) {
 
 /**
  * 檢查前端帶來的追問清單。
- * @param raw [{ question, cards: [{ id, orientation }] }]
+ * @param raw [{ question, cards: [{ id, orientation }], method? }]
  * @param baseDrawn 原牌陣的牌（[{ id, orientation }]）；補充牌不能和它或彼此重複（同一副牌）
- * @returns { followUps: [{ question, drawn }] } 或 { error }
+ * @returns { followUps: [{ question, drawn, method }] } 或 { error }（method 不認得或沒帶時是 null）
  */
 function validateFollowUps(raw, baseDrawn) {
   const list = raw === undefined || raw === null ? [] : raw
@@ -56,7 +60,7 @@ function validateFollowUps(raw, baseDrawn) {
       used.add(id)
       drawn.push({ id, orientation: card.orientation })
     }
-    followUps.push({ question, drawn })
+    followUps.push({ question, drawn, method: methodOf(item?.method) })
   }
   return { followUps }
 }
@@ -172,6 +176,8 @@ module.exports = {
   FOLLOW_UP_MAX_ROUNDS,
   FOLLOW_UP_MAX_CARDS,
   FOLLOW_UP_QUESTION_MAX,
+  FOLLOW_UP_METHODS,
+  methodOf,
   validateFollowUpQuestion,
   validateFollowUps,
   loadFollowUps,

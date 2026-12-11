@@ -55,6 +55,7 @@ function toFollowUpRecord(followUp) {
       orientation: item.orientation,
       nameZh: followUp.cards?.[index]?.nameZh || '',
     })),
+    ...(followUp.method ? { method: followUp.method } : {}),
     createdAt: new Date(),
   }
 }
@@ -74,13 +75,17 @@ function followUpRelation(recordFollowUps, followUps) {
   return stored.length < followUps.length ? 'extended' : 'behind'
 }
 
-// 整批取代時，同一位置、問題與牌都沒變的追問沿用原本的時間，不要每次同步都變成現在
+// 整批取代時，同一位置、問題與牌都沒變的追問沿用原本的時間（和沒帶時的 method），不要每次同步都變成現在
 function mergeFollowUpRecords(recordFollowUps, followUps) {
   const stored = Array.isArray(recordFollowUps) ? recordFollowUps : []
   return followUps.map((followUp, index) => {
     const record = toFollowUpRecord(followUp)
     const previous = stored[index]
-    if (previous && previous.createdAt && isSameRound(previous, followUp)) record.createdAt = previous.createdAt
+    if (previous && isSameRound(previous, followUp)) {
+      if (previous.createdAt) record.createdAt = previous.createdAt
+      // 舊版前端同步時沒帶 method：沿用紀錄裡原本的標示，不要被清掉
+      if (!record.method && previous.method) record.method = previous.method
+    }
     return record
   })
 }

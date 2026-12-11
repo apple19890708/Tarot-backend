@@ -472,7 +472,7 @@ async function restoreFollowUps(record, loadCardsInOrder) {
     const drawn = followUp.cards.map((card) => ({ id: String(card.cardId), orientation: card.orientation }))
     const { cards, error } = await loadCardsInOrder(drawn)
     if (error) continue
-    restored.push({ question: followUp.question, createdAt: followUp.createdAt, cards: buildFollowUpEntries(cards, drawn) })
+    restored.push({ question: followUp.question, createdAt: followUp.createdAt, method: followUp.method || null, cards: buildFollowUpEntries(cards, drawn) })
   }
   return restored
 }

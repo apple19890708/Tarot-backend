@@ -385,8 +385,11 @@ function createTarotRouter({
 
   // ---- 抽牌追問（v23）----
   // 追問抽牌：從還沒出現過的牌裡抽 1～3 張。不存檔（和占卜一樣，由前端決定要不要保存）。
-  // body：{ cards: 原牌陣的牌, followUps: 之前的追問, question: 這次追問的內容, count: 1～3, picks?: 自己抽的牌 }
-  // picks：使用者在扇形牌堆自己抽的牌（正逆位在前端洗牌時就決定，同手動抽牌）；有帶就用它、不另外抽
+  // body：{ cards: 原牌陣的牌, followUps: 之前的追問, question: 這次追問的內容, count: 1～3, picks?: 自己抽的牌, method? }
+  // picks：使用者在扇形牌堆自己抽的牌（正逆位在前端洗牌時就決定，同手動抽牌），
+  //   或手動指定已經用實體牌抽好的牌（method: 'manual'，2026-12-11）；有帶就用它、不另外抽。
+  //   驗證都一樣：1～3 張、格式、不能和原牌陣與前幾次的補充牌重複、自己也不能重複、牌要在牌庫裡
+  // 回應 { question, cards, method }：method 是 random（隨機抽）、picked（帶 picks 沒說是手動）或 manual
   router.post('/api/readings/follow-up/draw', ...guest, async (req, res, next) => {
     try {
       if (!ensureDatabase(res)) return
@@ -425,7 +428,7 @@ function createTarotRouter({
           res.status(400).json({ message: loadError })
           return
         }
-        res.json({ question, cards: buildFollowUpEntries(pickedCards, pickedDrawn) })
+        res.json({ question, cards: buildFollowUpEntries(pickedCards, pickedDrawn), method: req.body.method === 'manual' ? 'manual' : 'picked' })
         return
       }
       const count = Number.parseInt(String(req.body.count), 10)
@@ -441,7 +444,7 @@ function createTarotRouter({
         return
       }
       const drawn = cards.map((card) => ({ id: String(card._id), orientation: random() > 0.5 ? 'upright' : 'reversed' }))
-      res.json({ question, cards: buildFollowUpEntries(cards, drawn) })
+      res.json({ question, cards: buildFollowUpEntries(cards, drawn), method: 'random' })
     } catch (error) {
       next(error)
     }

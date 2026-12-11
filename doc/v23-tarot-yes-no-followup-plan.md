@@ -127,13 +127,13 @@
 
 | API | 權限 | 說明 |
 |---|---|---|
-| `POST /api/readings/follow-up/draw` | 不用登入 | body：`cards`（原牌陣）、`followUps`（之前的追問）、`question`、`count`，或 `picks`（使用者在扇形牌堆自己抽的牌，正逆位前端洗牌時決定；有帶就不另外抽）。回傳 `{ question, cards }`，cards 的格式同占卜結果但沒有位置。不存檔 |
+| `POST /api/readings/follow-up/draw` | 不用登入 | body：`cards`（原牌陣）、`followUps`（之前的追問）、`question`、`count`，或 `picks`（使用者在扇形牌堆自己抽的牌，正逆位前端洗牌時決定；或手動指定已經用實體牌抽好的牌，加 `method: 'manual'`，2026-12-11；有帶就不另外抽）。回傳 `{ question, cards, method }`，cards 的格式同占卜結果但沒有位置；method 是 `random`（隨機抽）、`picked`（帶 picks 沒說是手動）或 `manual`。不存檔 |
 | `POST /api/readings/follow-up/narrate` | AI 權限 | body 同 `/api/readings/narrate`，加上 `followUps`、`narration`（先前的解讀全文，可省略）、`readingId`（可省略）。NDJSON：delta、done（saved）、error。有 readingId 時寫完把追問清單與延伸回答一起存回紀錄 |
 | `PUT /api/readings/:id/follow-ups` | 登入、只能改自己的 | 整批取代追問；`cards` 要和紀錄的牌一致（否則 409）；`narration` 這個 key 有帶才動延伸回答，清空追問時一併清掉 |
 | `POST /api/readings` | 登入 | 多收 `followUps`、`followUpNarration`（保存前已經追問過的一起存） |
 | `GET /api/readings/:id` | 登入 | 多回 `followUps`（牌義重算）、`followUpNarration` |
 
-資料：`Reading.followUps: [{ question, cards: [{ cardId, orientation, nameZh }], createdAt }]`、`Reading.followUpNarration: { text, model, createdAt }`。延伸回答只有一篇，涵蓋當下所有追問，重新產生就覆蓋。
+資料：`Reading.followUps: [{ question, cards: [{ cardId, orientation, nameZh }], method, createdAt }]`（method：補充牌怎麼來的，random／picked／manual，2026-12-11 起，舊紀錄沒有；保存、更新、AI 延伸回答的 followUps 每則都可以帶，不認得的值不存，同一則沒帶時沿用紀錄原本的；`GET /api/readings/:id` 還原時帶回，舊紀錄是 null）、`Reading.followUpNarration: { text, model, createdAt }`。延伸回答只有一篇，涵蓋當下所有追問，重新產生就覆蓋。
 
 交給 AI 的資料（`followUp.buildFollowUpContext`、`narrationService.buildFollowUpMessage`）：原本那次占卜的完整資料、先前的解讀（最多 6000 字，用來避免重複與對照結論）、每次追問的問題與補充牌牌義、每次追問各自的是非判斷（只看那次的補充牌）、以及「加上補充牌後的是非判斷」（原本的問題，原牌陣與所有補充牌一起算）。延伸回答的結構：每次追問一節（`## 追問 N｜…`），最後 `## 綜合來看` 要講明答案是維持、更肯定還是改變。
 
@@ -149,8 +149,15 @@
 | 4 | 抽牌追問：後端 API、紀錄保存、AI 延伸回答 | 完成（未實際呼叫 AI 驗證） |
 | 5 | 前端：補充牌區、AI 追問按鈕、延伸回答、是非題答案 | 完成（未在瀏覽器驗證） |
 | 6 | 線上確認：重新問一次同類問題、走一次追問流程 | 待使用者確認 |
+| 7 | 追問手動選牌（2026-12-11）：後端 `method` 標示與測試 | 後端完成（前端由 Tfontend 做；未在瀏覽器驗證） |
 
 ## 四、決議紀錄
+
+- 2026-12-11　追問的補充牌可以手動指定（使用者：「多一個手動選擇已抽取的牌」，用實體牌抽好再輸入）。
+  - 沿用既有的 `picks`：驗證和自己抽牌完全一樣（1～3 張、格式、不能和原牌陣與前幾次補充牌重複、自己也不能重複、牌要在牌庫裡）。不另開 API。
+  - 只多一個 `method` 標示，存進紀錄。
+  - `method` 是使用者自報的標示，不影響次數、計費、AI 提示詞與權限。AI 不因為是手動選的而改寫法，和主抽牌的手動選牌一致。
+  - 只有偉特塔羅有追問，雷諾曼、托特沒有，不需要處理沒有逆位的情況。
 
 - 2026-11-13　是非題另開一條「變動／維持」軸，不改規則 11 的極性。理由：極性講好壞，會不會變是另一件事；命運之輪、世界是好牌也是變動牌，硬改極性會弄壞指向分析。
 - 2026-11-13　變動軸的逆位逐張標值、可以翻向；規則 11 的逆位維持只打折不翻向（規則 6 的決議不動）。
