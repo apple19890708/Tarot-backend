@@ -12,7 +12,7 @@ const { buildSignals } = require('./signals')
 const { computeSeries, aggregateSeries } = require('./series')
 const { backtestSignals, backtestStrategies } = require('./backtest')
 const { predictDirection } = require('./prediction')
-const { buildAdvice } = require('./advice')
+const { buildAdvice, horizonNote, upcomingEvents } = require('./advice')
 const { buildLongTermAdvice } = require('./longTermAdvice')
 const { isEtf } = require('./portfolio')
 const { createTwseData, describeChips, describeValuation } = require('./twseData')
@@ -494,6 +494,8 @@ function createMarketService({ fetchImpl = (...args) => fetch(...args), now = ()
         valuation: item.valuation,
         revenue: extras.revenue || null,
       })
+      // 短中期和長期結論相反時，兩個分頁都說明要看哪一份
+      item.advice.horizonNote = horizonNote(item.advice, item.advice.longTerm)
     }
     if (light) {
       item.spark = bars.slice(-SPARK_DAYS).map((bar) => round(bar.close))
@@ -639,10 +641,17 @@ function createMarketService({ fetchImpl = (...args) => fetch(...args), now = ()
           console.error(`除權息紀錄失敗（${target.symbol}）：`, error.message)
         }
       }
+      const targetEvents = events && isTwStock ? corporateEvents.eventsFor(target.code, events, today) : null
+      // 操作建議的「接下來要注意」：除權息會讓出場點要跟著調、營收公布前後波動大（台股個股才有）
+      const adviceEvents = targetEvents ? upcomingEvents({ events: targetEvents, today, revenueDeadline: corporateEvents.nextRevenueDeadline(today) }) : []
       const result = {
         ...snapshot,
-        items: snapshot.items.map((item, index) => (index === 0 && isStock ? { ...item, dividendRecords } : item)),
-        events: events && isTwStock ? corporateEvents.eventsFor(target.code, events, today) : null,
+        items: snapshot.items.map((item, index) => {
+          if (index !== 0) return item
+          const advice = item.advice ? { ...item.advice, events: adviceEvents } : item.advice
+          return isStock ? { ...item, dividendRecords, advice } : { ...item, advice }
+        }),
+        events: targetEvents,
       }
       // 完全查不到報價時只快取 1 分鐘，稍後可以重試
       cache.set(key, result, result.items.length > 0 ? TARGET_SNAPSHOT_TTL : FAILURE_TTL)
@@ -1729,7 +1738,10 @@ function formatAdvice(advice) {
     `- 持有者：${advice.forHolders}`,
     `- 建議部位：${advice.positionSize}`,
   ]
+  if (advice.sizing) lines.push(`- 部位上限：${advice.sizing.text}`)
   if (advice.risks.length > 0) lines.push(`- 風險：${advice.risks.join(' ')}`)
+  if (advice.events?.length) lines.push(`- 接下來要注意：${advice.events.map((e) => e.text).join(' ')}`)
+  if (advice.horizonNote) lines.push(`- 短中期與長期：${advice.horizonNote}`)
   const long = advice.longTerm
   if (long) {
     lines.push(

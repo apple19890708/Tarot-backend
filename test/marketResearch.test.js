@@ -115,7 +115,7 @@ test('預測：有規律的資料（漲多會回檔）模型要能贏過基準',
 })
 
 // ---- 操作建議 ----
-const { buildAdvice, RULE_VERSION } = require('../src/services/market/advice')
+const { buildAdvice, horizonNote, upcomingEvents, RULE_VERSION } = require('../src/services/market/advice')
 
 function adviceItem({ signals, supports = [], resistances = [], research = null, session = 'closed', indicators = {} }) {
   return {
@@ -365,7 +365,7 @@ test('操作建議：大盤方向只列出，不計分也不調整信心', () =>
   assert.equal(withDown.evidence.find((e) => e.group === '大盤').label, '大盤跌破季線')
   assert.ok(!withDown.risks.some((r) => r.includes('信心降一級')))
   assert.equal(buildAdvice(item).ruleVersion, RULE_VERSION)
-  assert.equal(RULE_VERSION, 4)
+  assert.equal(RULE_VERSION, 5)
 })
 
 test('操作建議：籌碼淨買賣超太小又沒有連買，不計分', () => {
@@ -382,6 +382,124 @@ test('操作建議：籌碼淨買賣超太小又沒有連買，不計分', () =>
   assert.equal(chip(buildAdvice(item({ name: '外資', total: -3000, streak: -1, volumePct: -2, text: 'x' }))).direction, -1)
   // 沒有成交量資料：照舊計分
   assert.equal(chip(buildAdvice(item({ name: '外資', total: 10, streak: 1, volumePct: null, text: 'x' }))).counted, true)
+})
+
+test('操作建議（規則版本 5）：出場點剛好在近期低點上方一點點時，移到低點下方', () => {
+  // 現價 100、ATR 2：2 倍 ATR 是 96。0050 的實例：96 對應 82.9、近 60 日低點 82.05 在它下面 0.24 倍 ATR
+  const at = (low, atr14 = 2) => buildAdvice(adviceItem({ signals: BEAR, indicators: { ...DOWN, atr14, low20: low, low60: low } }))
+  const moved = at(95.5)
+  assert.equal(moved.levels.stopLoss.price, 95.3)
+  assert.match(moved.levels.stopLoss.label, /近 20／60 日低點 95\.5 下方一點（約 −4\.7%）/)
+  assert.deepEqual(moved.levels.stopLoss.anchor, { price: 95.5, label: '近 20／60 日低點' })
+  assert.equal(moved.levels.stopLoss.pct, -4.7)
+  assert.match(moved.forHolders, /收盤跌破 95\.3/)
+  // 出場點一定在低點下面、現價下面
+  assert.ok(moved.levels.stopLoss.price < 95.5 && moved.levels.stopLoss.price < 100)
+
+  // 低點離 2 倍 ATR 還很遠（低 1 倍 ATR）：不動
+  assert.equal(at(94).levels.stopLoss.price, 96)
+  // 低點在 2 倍 ATR 上面一點（出場點已經在低點下面 0.15 倍 ATR）：不動
+  assert.equal(at(96.3).levels.stopLoss.price, 96)
+  // 近 20 日低點比較近、近 60 日低點比較遠：取範圍內最低的那個
+  const two = buildAdvice(adviceItem({ signals: BEAR, indicators: { ...DOWN, atr14: 2, low20: 96.2, low60: 95 } }))
+  assert.equal(two.levels.stopLoss.price, 94.8)
+  assert.match(two.levels.stopLoss.label, /近 60 日低點 95 下方/)
+  // 連鎖：60 日低點原本不在 2 倍 ATR 的範圍裡（95.5 − 1.5 = 94 以下），但移到 20 日低點下方（95.3）之後，
+  // 離 60 日低點 94.2 只剩 0.55 倍 ATR，要再移一次（台灣大 120.5／118 的實例，2026-12-19）
+  const chain = buildAdvice(adviceItem({ signals: BEAR, indicators: { ...DOWN, atr14: 2, low20: 95.5, low60: 94.2 } }))
+  assert.equal(chain.levels.stopLoss.price, 94)
+  assert.deepEqual(chain.levels.stopLoss.anchor, { price: 94.2, label: '近 60 日低點' })
+  // 再移會超過 −10%：停在 20 日低點下方，並提醒貼著 60 日低點（ATR 4：2 倍是 92；20 日低點 91.5 → 91.1；60 日低點 89 → 88.6 超過 90 的上限）
+  const chainFar = buildAdvice(adviceItem({ signals: BEAR, indicators: { ...DOWN, atr14: 4, low20: 91.5, low60: 89 } }))
+  assert.equal(chainFar.levels.stopLoss.price, 91.1)
+  assert.ok(chainFar.risks.some((r) => r.includes('出場點 91.1 只比近 60 日低點 89 高不到一天的波動')), chainFar.risks.join('\n'))
+
+  // 移到低點下方會超過 −10%（ATR 4.5：2 倍是 91，低點 89）：不移，風險提醒
+  const far = at(89, 4.5)
+  assert.equal(far.levels.stopLoss.price, 91)
+  assert.ok(far.risks.some((r) => r.includes('只比近 20／60 日低點 89 高不到一天的波動')), far.risks.join('\n'))
+  assert.ok(!moved.risks.some((r) => r.includes('高不到一天的波動')))
+})
+
+test('操作建議（規則版本 5）：偏空的反彈減碼點用 0.5 倍 ATR 以上的第一個壓力，偏多的目標仍要 1 倍', () => {
+  const resistances = [{ price: 100.8, label: 'MA20' }, { price: 101.5, label: '年線（MA240）' }, { price: 104, label: '未回補的缺口' }]
+  const bear = buildAdvice(adviceItem({ signals: BEAR, indicators: { ...DOWN, atr14: 2 }, resistances }))
+  assert.deepEqual(bear.levels.targets.map((t) => t.price), [101.5, 104])
+  assert.equal(bear.levels.targets[0].pct, 1.5)
+  assert.match(bear.forHolders, /反彈到 101\.5（年線（MA240））附近是比較好的賣點/)
+  const bull = buildAdvice(adviceItem({ signals: BULL, indicators: { ...UP, atr14: 2 }, resistances }))
+  assert.deepEqual(bull.levels.targets.map((t) => t.price), [104])
+  // 價位的相對位置：出場點 < 現價 < 減碼點／目標
+  for (const advice of [bear, bull]) {
+    assert.ok(advice.levels.stopLoss.price < 100)
+    assert.ok(advice.levels.targets.every((t) => t.price > 100))
+  }
+})
+
+test('操作建議（規則版本 5）：偏空時還沒進場看年線、持有者的步驟和建議部位對齊', () => {
+  // 在年線之下（年線 120）：等站回年線
+  const below = buildAdvice(adviceItem({ signals: BEAR, indicators: { ...DOWN, atr14: 2 }, resistances: [{ price: 104, label: '前波高點' }] }))
+  assert.match(below.forNew, /等收盤重新站回年線 120 之上再評估/)
+  assert.match(below.forHolders, /^先照建議部位減碼；反彈到 104/)
+  assert.match(below.forHolders, /收盤跌破 96 剩下的也出場，不要攤平/)
+  // 在年線之上（年線 95）但離高點很遠、均線空頭、法人賣超：偏空，用上方壓力
+  const item = adviceItem({ signals: BEAR, indicators: { ma240: 95, high250: 140, atr14: 2 }, resistances: [{ price: 104, label: '前波高點' }] })
+  const sell = (name) => ({ name, total: -3000, streak: -3, volumePct: -2, text: `${name}賣超` })
+  item.chips = { summary: { foreign: sell('外資'), trust: sell('投信') } }
+  const above = buildAdvice(item)
+  assert.equal(above.stance, 'bearish')
+  assert.match(above.forNew, /等重新站回 104（前波高點）之上/)
+})
+
+test('操作建議：偏多但風險報酬比小於 1，不叫人現在買，等拉回或突破', () => {
+  // 出場點 96（−4%）、第一目標 102（+2%）：風險報酬比 0.5
+  const tight = (supports) =>
+    buildAdvice(adviceItem({ signals: BULL, indicators: { ...UP, atr14: 2 }, supports, resistances: [{ price: 102, label: '前波高點' }] }))
+  const withSupport = tight([{ price: 98.5, label: '成交密集區', strength: 'strong' }])
+  assert.equal(withSupport.stance, 'bullish')
+  assert.equal(withSupport.levels.riskReward, 0.5)
+  assert.match(withSupport.forNew, /方向偏多，但離第一目標 102 只有 2%，比離出場點的 4% 還近，現在追進不划算。等拉回 98\.5（成交密集區）附近再分批買/)
+  assert.doesNotMatch(withSupport.forNew, /可以分批布局/)
+  assert.match(tight([]).forNew, /等帶量突破 102 再小量進場/)
+  // 空間夠（目標 110，風險報酬比 2.5）照舊
+  const roomy = buildAdvice(adviceItem({ signals: BULL, indicators: { ...UP, atr14: 2 }, resistances: [{ price: 110, label: '前波高點' }] }))
+  assert.match(roomy.forNew, /^可以/)
+})
+
+test('操作建議：部位大小用「每次最多賠總資金 1%」換算，偏空不算', () => {
+  const bull = buildAdvice(adviceItem({ signals: BULL, indicators: { ...UP, atr14: 2 }, resistances: [{ price: 110, label: '前波高點' }] }))
+  assert.equal(bull.levels.stopPct, 4)
+  assert.deepEqual(
+    { riskPct: bull.sizing.riskPct, stopPct: bull.sizing.stopPct, maxPositionPct: bull.sizing.maxPositionPct },
+    { riskPct: 1, stopPct: 4, maxPositionPct: 25 },
+  )
+  assert.match(bull.sizing.text, /最多放總資金的 25%（1% ÷ 4%）/)
+  const bear = buildAdvice(adviceItem({ signals: BEAR, indicators: { ...DOWN, atr14: 2 } }))
+  assert.equal(bear.sizing, null)
+  assert.equal(bear.levels.stopPct, 4)
+})
+
+test('horizonNote：短中期和長期方向相反才說明', () => {
+  const lt = (stance) => ({ stance, keyLevel: { price: 2174.75, label: '年線' } })
+  assert.match(horizonNote({ stance: 'bearish' }, lt('bullish')), /短中期偏空、長期仍適合持有.*年線 2,174\.75為準/)
+  assert.match(horizonNote({ stance: 'bullish' }, lt('bearish')), /比較像反彈/)
+  assert.equal(horizonNote({ stance: 'bearish' }, lt('neutral')), null)
+  assert.equal(horizonNote({ stance: 'bullish' }, lt('bullish')), null)
+  assert.equal(horizonNote({ stance: 'bearish' }, null), null)
+})
+
+test('upcomingEvents：30 天內的除權息與營收公布；ETF 沒有營收不提', () => {
+  const today = '2026-12-19'
+  const revenueDeadline = { deadline: '2027-01-10', forMonth: '2026-12' }
+  const events = { exDividend: { date: '2026-12-29', type: '息', cashDividend: 5 }, revenue: { month: '2026-11', yoy: 10 } }
+  const list = upcomingEvents({ events, today, revenueDeadline })
+  assert.deepEqual(list.map((e) => [e.date, e.kind]), [['2026-12-29', 'exDividend'], ['2027-01-10', 'revenue']])
+  assert.match(list[0].text, /2026-12-29 除息，每股現金 5 元（10 天後）.*出場點與減碼點是用除權息前的價格算的/)
+  assert.match(list[1].text, /2027-01-10 前公布 12 月營收/)
+  // 除息日超過 30 天：不提；沒有月營收（ETF）：營收也不提
+  const etf = upcomingEvents({ events: { exDividend: { date: '2027-02-20', type: '息' }, revenue: null }, today, revenueDeadline })
+  assert.deepEqual(etf, [])
+  assert.deepEqual(upcomingEvents({ events: null, today, revenueDeadline }), [])
 })
 
 test('操作建議：沒有指標時回傳 null', () => {
